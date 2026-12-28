@@ -1,0 +1,15 @@
+**/.vs/
+**/bin/
+**/obj/
+*.user
+*.suo
+*.wsuo
+*.cache
+*.log
+artifacts/
+
+# File bảo mật & cấu hình máy cá nhân (repo đang Public)
+.env
+*.env
+appsettings.Development.json
+secrets.json

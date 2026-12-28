@@ -1,0 +1,11 @@
+@quanlychuyenxe_nhom3_HostAddress = http://localhost:5296
+
+GET {{quanlychuyenxe_nhom3_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+
+GET {{quanlychuyenxe_nhom3_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

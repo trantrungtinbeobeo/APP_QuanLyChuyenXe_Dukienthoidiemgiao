@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Giám sát Hành trình &amp; ETA Trực tuyến • Quản lý Chuyến xe Nhóm 3</title>
+  <title>CaféFleet Live • Bản đồ Giao Nguyên liệu Cà phê (Q.9 • Q.1 • Q.12)</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -13,177 +13,201 @@
   <link rel="stylesheet" href="/tracking/tracking.css" />
 </head>
 <body>
+  <!-- TOPBAR GỌN NHẸ -->
   <header class="topbar">
     <div class="topbar-left">
-      <div class="brand-badge">TX</div>
+      <div class="brand-badge">☕</div>
       <div>
-        <h1 class="topbar-title">Trung tâm Giám sát Hành trình Xe tải</h1>
-        <p class="topbar-subtitle">Bản đồ OpenStreetMap • Đồng bộ GPS Offline-first (PostgreSQL) • ETA thời gian thực</p>
+        <h1 class="topbar-title">CaféFleet Live • Giao Nguyên Liệu Cà Phê</h1>
+        <p class="topbar-subtitle">3 Chi nhánh (Quận 9 • Quận 1 • Quận 12) • 4 Xe dùng chung 1 Bản đồ Realtime</p>
       </div>
     </div>
+
     <div class="topbar-right">
-      <label class="trip-picker-label" for="tripSelect">Chọn chuyến xe:</label>
-      <select id="tripSelect" class="trip-select">
-        <option value="">Đang tải danh sách chuyến...</option>
-      </select>
-      <button id="btnRefresh" class="btn btn-ghost" type="button" title="Làm mới dữ liệu từ PostgreSQL">
-        ↻ Làm mới
+      <div id="signalrPill" class="conn-pill conn-connecting">
+        <span class="conn-dot"></span>
+        <span id="signalrText">Đang nối SignalR...</span>
+      </div>
+
+      <button id="btnUseMyLocation" class="btn btn-ghost" type="button" title="Tự động lấy GPS hiện tại làm địa điểm Kho">
+        📍 Lấy vị trí hiện tại
       </button>
+
+      <button id="btnPickDepotOnMap" class="btn btn-ghost" type="button" title="Click trực tiếp lên bản đồ để đặt vị trí Kho thủ công">
+        📌 Chọn Kho trên Map
+      </button>
+
+      <button id="btnResetAllFleet" class="btn btn-ghost" type="button" title="Đưa toàn bộ 4 xe về trạng thái dừng chờ tại Kho">
+        ↺ Gom 4 xe về Kho
+      </button>
+
+      <label class="account-label" for="driverSelect">Tài khoản:</label>
+      <select id="driverSelect" class="driver-select">
+        <option value="">Đang tải 4 tài khoản...</option>
+      </select>
     </div>
   </header>
 
   <div id="globalAlert" class="global-alert hidden" role="alert"></div>
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
+  <!-- MAIN 1-SCREEN LAYOUT -->
   <main class="workspace">
-    <!-- Cột trái: Thanh ETA kiểu Xanh SM + Bản đồ OSM Leaflet -->
+    <!-- BÊN TRÁI: BANNER LIVE ETA GỌN + BẢN ĐỒ + THANH DEMO 1 DÒNG -->
     <section class="map-column">
-      <!-- Thanh ETA kiểu Xanh SM -->
+      <!-- Banner ETA kiểu Xanh SM (tối giản, không hiện thông số kỹ thuật thừa) -->
       <div class="eta-banner">
         <div class="eta-top-row">
           <div class="eta-main">
             <div class="eta-eyebrow">
               <span class="eta-live-dot"></span>
-              <span id="tripHeaderMeta">Đang tải thông tin chuyến...</span>
+              <span id="bannerContext">Đang tải thông tin tài xế...</span>
             </div>
             <div id="etaHeadline" class="eta-headline">
-              Dự kiến giao lúc --:-- (giờ VN) • Còn -- phút • -- km
+              Đang chờ tại Kho • Bấm "Bắt đầu giao" để vẽ tuyến &amp; tính ETA
             </div>
           </div>
-          <div id="trackingStatusBadge" class="status-pill status-online">
-            <span class="status-dot"></span>
-            <span id="trackingStatusText">Trực tuyến</span>
+
+          <div class="eta-cta-right">
+            <button id="btnStartDelivery" class="btn btn-start hidden" type="button">
+              ▶ Bắt đầu giao hàng
+            </button>
+            <div id="trafficBadge" class="status-pill status-green hidden">
+              <span class="status-dot"></span>
+              <span id="trafficBadgeText">Thông thoáng</span>
+            </div>
           </div>
         </div>
 
-        <div class="eta-progress-wrap">
+        <!-- Thông báo nhẹ khi kẹt xe / lệch tuyến -->
+        <div id="advisoryBanner" class="advisory-banner hidden">
+          <span>⚠️</span>
+          <span id="advisoryText">Đường phía trước hơi đông, +4 phút</span>
+        </div>
+
+        <!-- Thanh tiến trình hành trình (chỉ hiện khi tài xế đang chạy) -->
+        <div id="progressWrap" class="eta-progress-wrap hidden">
           <div class="eta-route-labels">
-            <span id="originLabel" class="route-end-label">Kho xuất phát</span>
+            <span id="originLabel" class="route-end-label">📍 Kho (Vị trí hiện tại)</span>
             <span id="progressPercentText" class="progress-percent">0%</span>
-            <span id="destLabel" class="route-end-label route-end-right">Điểm giao hàng</span>
+            <span id="destLabel" class="route-end-label route-end-right">Chi nhánh đích</span>
           </div>
           <div class="progress-track">
             <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
           </div>
           <div class="eta-sub-metrics">
-            <span>Đã đi: <strong id="subTraveledKm">0 km</strong></span>
-            <span>Còn lại: <strong id="subRemainingKm">0 km</strong></span>
-            <span>Vận tốc tính ETA: <strong id="subEffectiveSpeed">25 km/h</strong></span>
-            <span>Cập nhật GPS cuối: <strong id="subLastTime">--:--:--</strong></span>
+            <span>Còn lại: <strong id="subRemainingKm">-- km</strong></span>
+            <span>Vận tốc hiện tại: <strong id="subSpeed">-- km/h</strong></span>
+            <span>Cập nhật lúc: <strong id="subLastTime">--:--:--</strong></span>
           </div>
         </div>
       </div>
 
-      <!-- Khung bản đồ Leaflet + OpenStreetMap -->
+      <!-- BẢN ĐỒ LEAFLET (Esri World Street Map đẹp & miễn phí + tùy chọn OSM) -->
       <div class="map-card">
         <div id="map" class="map-canvas"></div>
+
         <div class="map-toolbar">
-          <button id="btnFitBounds" class="btn btn-map" type="button">⌖ Căn giữa toàn tuyến</button>
-          <button id="btnFocusTruck" class="btn btn-map" type="button">🚚 Tới vị trí xe</button>
+          <button id="btnPinDestination" class="btn btn-brand btn-sm" type="button" title="Click 1 điểm bất kỳ trên bản đồ để tìm đường ngắn nhất và chạy xe realtime">
+            🎯 Ghim điểm đến &amp; Chạy
+          </button>
+          <button id="btnFitAll" class="btn btn-map" type="button">⌖ Căn giữa</button>
+          <button id="btnFocusMine" class="btn btn-map" type="button">🚚 Xe của tôi</button>
+          <button id="btnToggleMapStyle" class="btn btn-map" type="button">🗺️ Nền: Esri</button>
         </div>
+
         <div class="map-legend">
-          <div class="legend-item"><span class="line-swatch line-planned"></span> Tuyến dự kiến</div>
-          <div class="legend-item"><span class="line-swatch line-online"></span> Vệt có mạng 4G</div>
-          <div class="legend-item"><span class="line-swatch line-offline"></span> Vệt ghi Offline đồng bộ</div>
-          <div class="legend-item"><span class="dot-swatch dot-tunnel"></span> Cảnh báo qua hầm</div>
+          <div class="legend-item"><span class="dot-swatch dot-mine"></span> Xe của bạn</div>
+          <div class="legend-item"><span class="dot-swatch dot-other"></span> 3 xe đồng nghiệp (không vẽ tuyến)</div>
+          <div class="legend-item"><span class="line-swatch line-green"></span> Thông thoáng</div>
+          <div class="legend-item"><span class="line-swatch line-orange"></span> Hơi đông</div>
+          <div class="legend-item"><span class="line-swatch line-red"></span> Kẹt nặng</div>
+        </div>
+      </div>
+
+      <!-- THANH ĐIỀU KHIỂN DEMO SIÊU GỌN 1 DÒNG (dành cho xe của tài khoản đang chọn khi đang chạy) -->
+      <div id="demoBar" class="demo-bar hidden">
+        <div class="demo-bar-left">
+          <span class="demo-label">🎮 Demo xe chạy:</span>
+          <div class="speed-pills" title="Chọn tốc độ mô phỏng: 1x (thời gian thực), 10x hoặc 20x">
+            <button class="speed-pill" data-multiplier="1" type="button">1x</button>
+            <button class="speed-pill" data-multiplier="10" type="button">10x</button>
+            <button class="speed-pill active" data-multiplier="20" type="button">20x</button>
+          </div>
+          <button id="btnMockToggle" class="btn btn-brand btn-sm" type="button">▶ Chạy thử</button>
+        </div>
+
+        <div class="demo-bar-right">
+          <button id="btnJamAhead" class="btn btn-warn-outline btn-sm" type="button">
+            🔥 Kẹt xe phía trước
+          </button>
+          <button id="btnPeakToggle" class="btn btn-ghost btn-sm" type="button">
+            🚦 Giờ cao điểm: Tắt
+          </button>
+          <button id="btnOffRoute" class="btn btn-danger-outline btn-sm" type="button">
+            🔀 Lệch tuyến &gt;50m
+          </button>
+          <button id="btnResetTrip" class="btn btn-ghost btn-sm" type="button" title="Đưa xe này về lại trạng thái chờ tại Kho">
+            ↺ Về Kho
+          </button>
         </div>
       </div>
     </section>
 
-    <!-- Cột phải: KPI + Khu vực Demo Mobile Sync + Bảng Nhật ký GPS -->
-    <aside class="dashboard-column">
-      <!-- Thông tin nhanh chuyến xe -->
-      <section class="panel-card trip-info-card">
+    <!-- GÓC PHẢI: ĐỘI 4 XE + DANH SÁCH ĐƠN HÀNG CỦA TÀI XẾ (TỪ ML KIT ĐẨY VÀO DB) -->
+    <aside class="side-column">
+      <!-- 1. Chuyển nhanh giữa 4 tài khoản xe (thấy trạng thái cả 4 xe trên cùng 1 bản đồ) -->
+      <section class="panel-card">
         <div class="panel-header">
-          <h2>Thông tin chuyến &amp; Chỉ số hành trình</h2>
-          <span id="tripStatusPill" class="mini-tag">--</span>
+          <h2>🚚 4 Xe tại Kho (Chuyển góc nhìn tài xế)</h2>
+          <span id="depotCoordChip" class="mini-tag">Kho: TP.HCM</span>
         </div>
-        <div class="driver-vehicle-bar">
-          <div><span class="muted">Tài xế:</span> <strong id="infoDriverName">--</strong></div>
-          <div><span class="muted">Biển số:</span> <strong id="infoVehiclePlate">--</strong></div>
-          <div><span class="muted">Mã chuyến:</span> <strong id="infoTripCode">--</strong></div>
+
+        <div class="depot-search-row">
+          <input
+            id="depotAddressInput"
+            class="form-input depot-search-input"
+            type="text"
+            placeholder="🔍 Gõ địa chỉ Kho chính xác (VD: HUTECH, 188 Lê Văn Việt...)"
+          />
+          <button id="btnSearchDepotAddress" class="btn btn-ghost btn-sm" type="button">Tìm</button>
         </div>
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">Tiến độ</div>
-            <div id="kpiProgress" class="kpi-value kpi-teal">0%</div>
-            <div id="kpiDistanceSub" class="kpi-sub">0 / 0 km</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Vận tốc TB</div>
-            <div id="kpiAvgSpeed" class="kpi-value">0 km/h</div>
-            <div id="kpiCurSpeedSub" class="kpi-sub">Hiện tại: 0 km/h</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">ETA dự kiến</div>
-            <div id="kpiEtaTime" class="kpi-value kpi-teal">--:--</div>
-            <div id="kpiEtaRemainSub" class="kpi-sub">Còn -- phút</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Tổng điểm GPS</div>
-            <div id="kpiTotalPoints" class="kpi-value">0</div>
-            <div class="kpi-sub">Lưu PostgreSQL</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Điểm Offline</div>
-            <div id="kpiOfflinePoints" class="kpi-value kpi-orange">0</div>
-            <div class="kpi-sub">Đồng bộ sau khi mất sóng</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Cảnh báo hầm</div>
-            <div id="kpiTunnelCount" class="kpi-value kpi-red">0</div>
-            <div class="kpi-sub">SIGNAL_LOST_TUNNEL</div>
-          </div>
+
+        <div id="fleetList" class="fleet-list">
+          <div class="empty-box">Đang tải danh sách 4 xe...</div>
         </div>
       </section>
 
-      <!-- Khu vực Kiểm thử Đồng bộ Mobile (Demo thực tế) -->
-      <section class="panel-card demo-card">
+      <!-- 2. Danh sách đơn hàng của tài khoản đang chọn (nguồn từ ML Kit quét đẩy thẳng vào DB) -->
+      <section class="panel-card orders-panel">
         <div class="panel-header">
-          <h2>Kiểm thử Đồng bộ Mobile (Demo API thật)</h2>
-          <span class="mini-tag tag-teal">POST /gps-logs/batch</span>
+          <h2>📦 Danh sách đơn của bạn (<span id="myOrdersCount">0</span>)</h2>
+          <span class="mini-tag tag-teal">Từ Kho / ML Kit</span>
         </div>
-        <p class="demo-desc">
-          Giả lập app tài xế đẩy lô GPS hàng đợi lên PostgreSQL và kiểm chứng cơ chế chống trùng <code>clientLogId</code> (Idempotent).
-        </p>
-        <div class="demo-actions">
-          <button id="btnSimulateBatch" class="btn btn-primary" type="button">
-            📡 Giả lập Mobile gửi 1 lô 3 điểm GPS mới (có 1 điểm Offline + 1 điểm Hầm)
-          </button>
-          <button id="btnResendBatch" class="btn btn-outline" type="button" disabled>
-            🔁 Gửi lại lô vừa rồi (Test chống trùng Idempotent)
-          </button>
-        </div>
-        <div id="syncFeedbackBanner" class="sync-feedback hidden"></div>
-        <pre id="syncJsonOutput" class="json-console">// Bấm nút phía trên để gửi lô GPS thật lên PostgreSQL...</pre>
-      </section>
 
-      <!-- Bảng Nhật ký tọa độ GPS chi tiết -->
-      <section class="panel-card logs-card">
-        <div class="panel-header">
-          <h2>Nhật ký tọa độ GPS (<span id="logsCountLabel">0</span>)</h2>
-          <div class="filter-group" role="tablist">
-            <button class="filter-btn active" data-filter="all" type="button">Tất cả</button>
-            <button class="filter-btn" data-filter="offline" type="button">Chỉ điểm Offline</button>
-            <button class="filter-btn" data-filter="tunnel" type="button">Chỉ cảnh báo Hầm</button>
-          </div>
+        <div id="myOrdersList" class="orders-list">
+          <div class="empty-box">Chưa có đơn hàng nào cho tài khoản này.</div>
         </div>
-        <div class="table-wrap">
-          <table class="logs-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Giờ ghi (VN)</th>
-                <th>Tọa độ</th>
-                <th>Km/h</th>
-                <th>Nguồn / Tín hiệu</th>
-              </tr>
-            </thead>
-            <tbody id="logsTableBody">
-              <tr>
-                <td colspan="5" class="empty-cell">Chưa có dữ liệu tọa độ GPS.</td>
-              </tr>
-            </tbody>
-          </table>
+
+        <!-- Khối nhỏ giả lập Kho quét ML Kit đẩy đơn mới trực tiếp vào tài khoản tài xế đang chọn -->
+        <div class="mlkit-push-box">
+          <div class="mlkit-box-title">📷 Mô phỏng Kho quét ML Kit → đẩy đơn vào tài xế này</div>
+          <div class="mlkit-form-row">
+            <select id="branchPushSelect" class="form-select">
+              <option value="Q9">Chi nhánh Quận 9</option>
+              <option value="Q1">Chi nhánh Quận 1</option>
+              <option value="Q12">Chi nhánh Quận 12</option>
+            </select>
+            <button id="btnPushOrder" class="btn btn-brand btn-sm" type="button">
+              + Đẩy đơn vào DB
+            </button>
+          </div>
+          <input
+            id="cargoInput"
+            class="form-input"
+            type="text"
+            placeholder="Nguyên liệu (VD: 25kg hạt Arabica, 10 thùng sữa tươi...)"
+          />
         </div>
       </section>
     </aside>
@@ -194,6 +218,7 @@
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
     crossorigin=""
   ></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
   <script src="/tracking/tracking.js"></script>
 </body>
 </html>

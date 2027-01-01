@@ -54,6 +54,7 @@ builder.Services.AddScoped<IDriverService, PostgresDriverService>();
 builder.Services.AddScoped<ITripService, PostgresTripService>();
 builder.Services.AddScoped<ISimulationService, PostgresSimulationService>();
 builder.Services.AddScoped<ILiveEtaService, LiveEtaService>();
+builder.Services.AddScoped<IFleetDemoBoardService, FleetDemoBoardService>();
 builder.Services.AddScoped<ITripGpsService, PostgresTripGpsService>();
 
 // Các dịch vụ phụ trợ tính phí BOT / nhiên liệu / ETA offline

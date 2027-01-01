@@ -63,6 +63,8 @@ public class RoutePointDto
 {
     public double Lat { get; set; }
     public double Lng { get; set; }
+    public string? RoadName { get; set; }
+    public bool IsMajorRoad { get; set; }
 }
 
 public class TripRoutePlanResponseDto

@@ -55,9 +55,10 @@ public class LiveEtaService(
             : "OK";
 
         // 1. Ghi log GPS vào PostgreSQL (chống trùng theo ClientLogId nếu client truyền lên)
-        var clientLogId = string.IsNullOrWhiteSpace(request.ClientLogId)
-            ? $"live-{trip.Id}-{Guid.NewGuid():N}"[..40]
+        var rawClientLogId = string.IsNullOrWhiteSpace(request.ClientLogId)
+            ? $"live-{trip.Id}-{Guid.NewGuid():N}"
             : request.ClientLogId.Trim();
+        var clientLogId = rawClientLogId.Length > 64 ? rawClientLogId[..64] : rawClientLogId;
 
         var logExists = await db.TripGpsLogs
             .AsNoTracking()
@@ -234,6 +235,10 @@ public class LiveEtaService(
 
         var (driverName, vehiclePlate) = await GetDriverAndVehicleAsync(trip.Id, cancellationToken);
 
+        // Nếu xe đang đi đúng tuyến (<= 50m), hút tọa độ hiển thị bám chặt lên mặt đường Polyline (chống nhiễu GPS bay vào nhà dân)
+        var displayLat = (!isOffRoute && projection.SnappedLat.HasValue) ? projection.SnappedLat.Value : request.Lat;
+        var displayLng = (!isOffRoute && projection.SnappedLng.HasValue) ? projection.SnappedLng.Value : request.Lng;
+
         var updateDto = new LiveTrackingUpdateDto
         {
             TripId = trip.Id,
@@ -241,8 +246,8 @@ public class LiveEtaService(
             TripStatus = trip.Status.ToString(),
             DriverName = driverName,
             VehiclePlate = vehiclePlate,
-            Lat = request.Lat,
-            Lng = request.Lng,
+            Lat = Math.Round(displayLat, 6),
+            Lng = Math.Round(displayLng, 6),
             HeadingDegrees = request.HeadingDegrees,
             RawSpeedKmh = Math.Round(rawSpeedKmh, 1),
             SmoothedSpeedKmh = Math.Round(smoothedSpeedKmh, 1),
@@ -502,7 +507,7 @@ public class LiveEtaService(
     {
         if (polyline.Count < 2)
         {
-            return new PolylineProjectionResult(0, 0, 0, null, null, null);
+            return new PolylineProjectionResult(0, 0, 0, null, null, null, null, null);
         }
 
         // Tìm đoạn thẳng [i, i+1] gần vị trí GPS nhất bằng phép chiếu vuông góc
@@ -541,9 +546,16 @@ public class LiveEtaService(
         string? primaryZoneAhead = null;
         CongestionSeverity? worstSeverity = null;
 
+        // Ngưỡng chân trời (1.5 km gần nhất): dùng 100% tốc độ EMA hiện tại;
+        // Đoạn xa > 1.5 km: hòa trộn 40% EMA + 60% tốc độ cơ bản (vì dừng đèn đỏ ở hiện tại không làm cả 10km phía sau dừng theo)
+        const double nearHorizonMeters = 1500.0;
+        var farBlendedSpeedKmh = Math.Max(MinSpeedFloorKmh, (0.4 * smoothedSpeedKmh) + (0.6 * baseSpeedKmh));
+
         var peakExpectedSpeedKmh = isPeakHour
             ? Math.Max(MinSpeedFloorKmh, baseSpeedKmh * peakSpeedMultiplier)
             : double.MaxValue;
+
+        var hasRoadMetadata = polyline.Any(p => p.IsMajorRoad || !string.IsNullOrWhiteSpace(p.RoadName));
 
         for (int i = bestSegIdx; i < polyline.Count - 1; i++)
         {
@@ -572,8 +584,15 @@ public class LiveEtaService(
 
             if (segLenM < 0.1) continue;
 
-            // Tốc độ hiệu dụng cho đoạn phía trước: kết hợp vận tốc EMA thực tế + Giờ cao điểm + Vùng nghẽn
-            double segSpeedKmh = Math.Min(smoothedSpeedKmh, peakExpectedSpeedKmh);
+            // Tốc độ hiệu dụng cho từng đoạn: đoạn gần dùng tốc độ EMA hiện tại, đoạn xa hòa trộn với tốc độ tuyến cơ bản.
+            // Mật độ đông giờ cao điểm CHỈ áp dụng cho các đoạn ĐƯỜNG CHÍNH (Major Road), không áp lên hẻm/đường nhánh.
+            var segIsMajor = !hasRoadMetadata || p1.IsMajorRoad || p2.IsMajorRoad;
+            double baseSegSpeedKmh = remainingDistM < nearHorizonMeters
+                ? smoothedSpeedKmh
+                : farBlendedSpeedKmh;
+            double segSpeedKmh = (isPeakHour && segIsMajor)
+                ? Math.Min(baseSegSpeedKmh, peakExpectedSpeedKmh)
+                : baseSegSpeedKmh;
 
             CongestionZone? matchedZone = null;
             foreach (var zone in activeZones)
@@ -603,13 +622,18 @@ public class LiveEtaService(
             remainingSecs += segLenM / ((segSpeedKmh * 1000.0) / 3600.0);
         }
 
+        var snappedLat = polyline[bestSegIdx].Lat + (polyline[bestSegIdx + 1].Lat - polyline[bestSegIdx].Lat) * bestT;
+        var snappedLng = polyline[bestSegIdx].Lng + (polyline[bestSegIdx + 1].Lng - polyline[bestSegIdx].Lng) * bestT;
+
         return new PolylineProjectionResult(
             RemainingDistanceMeters: remainingDistM,
             RemainingDurationSeconds: remainingSecs,
             DistanceFromRouteMeters: bestDistM,
             CurrentZoneName: currentZoneName,
             PrimaryZoneAhead: primaryZoneAhead,
-            WorstAheadSeverity: worstSeverity);
+            WorstAheadSeverity: worstSeverity,
+            SnappedLat: snappedLat,
+            SnappedLng: snappedLng);
     }
 
     private static string DetermineTrafficLevel(
@@ -710,5 +734,7 @@ public class LiveEtaService(
         double DistanceFromRouteMeters,
         string? CurrentZoneName,
         string? PrimaryZoneAhead,
-        CongestionSeverity? WorstAheadSeverity);
+        CongestionSeverity? WorstAheadSeverity,
+        double? SnappedLat,
+        double? SnappedLng);
 }

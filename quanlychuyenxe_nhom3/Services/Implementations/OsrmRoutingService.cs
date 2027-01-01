@@ -223,6 +223,60 @@ public class OsrmRoutingService(
 
     public void InvalidateTripMemoryCache(int tripId) => memoryCache.Remove(BuildTripCacheKey(tripId));
 
+    public async Task<SnappedPointDto> SnapToNearestRoadAsync(
+        double lat,
+        double lng,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var baseUrl = options.Value.OsrmBaseUrl.TrimEnd('/');
+            var coord = string.Create(CultureInfo.InvariantCulture, $"{lng:F6},{lat:F6}");
+            var url = $"{baseUrl}/nearest/v1/driving/{coord}?number=1";
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(2, options.Value.TimeoutSeconds)));
+
+            using var response = await httpClient.GetAsync(url, timeoutCts.Token);
+            if (response.IsSuccessStatusCode)
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
+                var data = await JsonSerializer.DeserializeAsync<OsrmNearestApiResponse>(stream, JsonOptions, timeoutCts.Token);
+                var wp = data?.Waypoints?.FirstOrDefault();
+
+                if (string.Equals(data?.Code, "Ok", StringComparison.OrdinalIgnoreCase) &&
+                    wp?.Location is { Count: >= 2 })
+                {
+                    return new SnappedPointDto
+                    {
+                        OriginalLat = Math.Round(lat, 6),
+                        OriginalLng = Math.Round(lng, 6),
+                        SnappedLat = Math.Round(wp.Location[1], 6),
+                        SnappedLng = Math.Round(wp.Location[0], 6),
+                        RoadName = string.IsNullOrWhiteSpace(wp.Name) ? "Đường nội đô" : wp.Name.Trim(),
+                        OffsetMeters = Math.Round(wp.Distance, 1),
+                        Provider = "OSRM"
+                    };
+                }
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            logger.LogWarning(ex, "Không gọi được OSRM Nearest Service; giữ nguyên tọa độ gốc.");
+        }
+
+        return new SnappedPointDto
+        {
+            OriginalLat = Math.Round(lat, 6),
+            OriginalLng = Math.Round(lng, 6),
+            SnappedLat = Math.Round(lat, 6),
+            SnappedLng = Math.Round(lng, 6),
+            RoadName = "Vị trí hiện tại",
+            OffsetMeters = 0,
+            Provider = "Fallback"
+        };
+    }
+
     public double CalculateDistanceToPolylineMeters(double lat, double lng, IReadOnlyList<RoutePointDto> polyline)
     {
         if (polyline.Count == 0) return double.MaxValue;
@@ -296,7 +350,8 @@ public class OsrmRoutingService(
                 string.Create(CultureInfo.InvariantCulture, $"{w.Lng:F6},{w.Lat:F6}")));
 
             var baseUrl = options.Value.OsrmBaseUrl.TrimEnd('/');
-            var requestUrl = $"{baseUrl}/route/v1/driving/{coordString}?overview=full&geometries=geojson&steps=false";
+            // Bật steps=true để lấy tên đường thật và phân loại Đường chính (Major Road) vs Đường nhánh/Hẻm
+            var requestUrl = $"{baseUrl}/route/v1/driving/{coordString}?overview=full&geometries=geojson&steps=true";
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(2, options.Value.TimeoutSeconds)));
@@ -308,13 +363,16 @@ public class OsrmRoutingService(
                 var osrm = await JsonSerializer.DeserializeAsync<OsrmRouteApiResponse>(stream, JsonOptions, timeoutCts.Token);
 
                 var bestRoute = osrm?.Routes?.FirstOrDefault();
-                if (string.Equals(osrm?.Code, "Ok", StringComparison.OrdinalIgnoreCase) &&
-                    bestRoute?.Geometry?.Coordinates is { Count: >= 2 })
+                if (string.Equals(osrm?.Code, "Ok", StringComparison.OrdinalIgnoreCase) && bestRoute is not null)
                 {
-                    var polyline = bestRoute.Geometry.Coordinates
-                        .Where(c => c.Count >= 2)
-                        .Select(c => new RoutePointDto { Lat = Math.Round(c[1], 6), Lng = Math.Round(c[0], 6) })
-                        .ToList();
+                    var polyline = ExtractAnnotatedPolylineFromSteps(bestRoute);
+                    if (polyline.Count < 2 && bestRoute.Geometry?.Coordinates is { Count: >= 2 })
+                    {
+                        polyline = bestRoute.Geometry.Coordinates
+                            .Where(c => c.Count >= 2)
+                            .Select(c => new RoutePointDto { Lat = Math.Round(c[1], 6), Lng = Math.Round(c[0], 6), IsMajorRoad = true })
+                            .ToList();
+                    }
 
                     if (polyline.Count >= 2)
                     {
@@ -440,8 +498,11 @@ public class OsrmRoutingService(
             ? Math.Max(2.0, baseRoute.TotalDistanceMeters / baseRoute.BaseDurationSeconds)
             : (DefaultUrbanSpeedKmh * 1000.0) / 3600.0;
 
-        var rawSegments = new List<(int From, int To, string Level, string? ZoneName, double DistM, double Secs)>();
+        var rawSegments = new List<(int From, int To, string Level, string? ZoneName, string? RoadName, bool IsMajor, double DistM, double Secs)>();
         var hitZones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Kiểm tra tuyến này có dữ liệu phân loại đường chính hay chưa (tương thích ngược cache cũ)
+        var hasRoadMetadata = polyline.Any(p => p.IsMajorRoad || !string.IsNullOrWhiteSpace(p.RoadName));
 
         for (int i = 0; i < polyline.Count - 1; i++)
         {
@@ -450,6 +511,8 @@ public class OsrmRoutingService(
             var segDistM = HaversineMeters(p1.Lat, p1.Lng, p2.Lat, p2.Lng);
             var midLat = (p1.Lat + p2.Lat) / 2.0;
             var midLng = (p1.Lng + p2.Lng) / 2.0;
+            var segIsMajor = !hasRoadMetadata || p1.IsMajorRoad || p2.IsMajorRoad;
+            var segRoadName = !string.IsNullOrWhiteSpace(p1.RoadName) ? p1.RoadName : p2.RoadName;
 
             CongestionZone? matchedZone = null;
             foreach (var zone in activeZones)
@@ -466,7 +529,10 @@ public class OsrmRoutingService(
 
             string level;
             string? zoneName = null;
-            double segSpeedMps = avgBaseSpeedMps * peakSpeedMultiplier;
+            // Mật độ đông (Giờ cao điểm) chỉ áp dụng cho các đoạn ĐƯỜNG CHÍNH, không áp dụng mù quáng vào hẻm/đường nhánh!
+            double segSpeedMps = (isPeakHour && segIsMajor)
+                ? avgBaseSpeedMps * peakSpeedMultiplier
+                : avgBaseSpeedMps;
 
             if (matchedZone is not null)
             {
@@ -478,7 +544,7 @@ public class OsrmRoutingService(
                 var zoneSpeedMps = (zoneSpeedKmh * 1000.0) / 3600.0;
                 segSpeedMps = Math.Min(segSpeedMps, zoneSpeedMps);
             }
-            else if (isPeakHour)
+            else if (isPeakHour && segIsMajor)
             {
                 level = "ORANGE";
             }
@@ -488,16 +554,18 @@ public class OsrmRoutingService(
             }
 
             var segSeconds = segDistM / Math.Max(1.39, segSpeedMps); // chặn dưới 5 km/h (~1.39 m/s)
-            rawSegments.Add((i, i + 1, level, zoneName, segDistM, segSeconds));
+            rawSegments.Add((i, i + 1, level, zoneName, segRoadName, segIsMajor, segDistM, segSeconds));
         }
 
-        // Gộp các đoạn nhỏ liên tiếp cùng màu & cùng vùng nghẽn để payload trả về Frontend cực gọn
+        // Gộp các đoạn nhỏ liên tiếp cùng màu, cùng vùng nghẽn và cùng tên đường để payload trả về Frontend gọn
         var mergedSegments = new List<RouteSegmentTrafficDto>();
         foreach (var seg in rawSegments)
         {
             if (mergedSegments.Count > 0 &&
                 mergedSegments[^1].TrafficLevel == seg.Level &&
-                mergedSegments[^1].CongestionZoneName == seg.ZoneName)
+                mergedSegments[^1].CongestionZoneName == seg.ZoneName &&
+                mergedSegments[^1].RoadName == seg.RoadName &&
+                mergedSegments[^1].IsMajorRoad == seg.IsMajor)
             {
                 var last = mergedSegments[^1];
                 last.ToIndex = seg.To;
@@ -512,6 +580,8 @@ public class OsrmRoutingService(
                     ToIndex = seg.To,
                     TrafficLevel = seg.Level,
                     CongestionZoneName = seg.ZoneName,
+                    RoadName = seg.RoadName,
+                    IsMajorRoad = seg.IsMajor,
                     DistanceMeters = Math.Round(seg.DistM, 1),
                     EstimatedSeconds = (int)Math.Round(seg.Secs)
                 });
@@ -620,8 +690,137 @@ public class OsrmRoutingService(
         public List<OsrmRouteItem>? Routes { get; set; }
     }
 
+    private static readonly string[] MajorRoadKeywords =
+    [
+        "xa lộ", "đại lộ", "quốc lộ", "cao tốc", "vành đai",
+        "điện biên phủ", "mai chí thọ", "võ nguyên giáp", "phạm văn đồng",
+        "cộng hòa", "trường chinh", "cách mạng tháng", "lê văn việt",
+        "nguyễn ảnh thủ", "nguyễn thị định", "võ văn kiệt", "nguyễn văn linh",
+        "nguyễn hữu thọ", "lê lợi", "nguyễn huệ", "hai bà trưng", "nam kỳ khởi nghĩa",
+        "xô viết nghệ tĩnh", "đinh bộ lĩnh", "kha vạn cân", "tô ký", "quang trung",
+        "phan văn trị", "hồng bàng", "kinh dương vương", "3 tháng 2", "ba tháng hai",
+        "lý thường kiệt", "hoàng văn thụ", "nguyễn thị minh khai", "võ thị sáu",
+        "đồng văn cống", "nguyễn duy trinh", "đỗ xuân hợp", "võ văn ngân", "lê văn khương",
+        "hà huy giáp", "nguyễn oanh", "bạch đằng", "lê duẩn", "pasteur", "tôn đức thắng",
+        "nguyễn tất thành", "huỳnh tấn phát", "trần hưng đạo", "an dương vương", "âu cơ", "lũy bán bích"
+    ];
+
+    private static List<RoutePointDto> ExtractAnnotatedPolylineFromSteps(OsrmRouteItem route)
+    {
+        var result = new List<RoutePointDto>();
+        if (route.Legs is null || route.Legs.Count == 0) return result;
+
+        foreach (var leg in route.Legs)
+        {
+            if (leg.Steps is null) continue;
+            foreach (var step in leg.Steps)
+            {
+                var coords = step.Geometry?.Coordinates;
+                if (coords is null || coords.Count == 0) continue;
+
+                var roadName = !string.IsNullOrWhiteSpace(step.Name)
+                    ? step.Name.Trim()
+                    : (!string.IsNullOrWhiteSpace(step.Ref) ? step.Ref.Trim() : null);
+
+                var isMajor = ClassifyStepAsMajorRoad(step, roadName);
+
+                foreach (var c in coords)
+                {
+                    if (c.Count < 2) continue;
+                    var lat = Math.Round(c[1], 6);
+                    var lng = Math.Round(c[0], 6);
+
+                    // Bỏ điểm trùng sát ranh giữa 2 step liền kề
+                    if (result.Count > 0 &&
+                        Math.Abs(result[^1].Lat - lat) < 1e-6 &&
+                        Math.Abs(result[^1].Lng - lng) < 1e-6)
+                    {
+                        if (isMajor) result[^1].IsMajorRoad = true;
+                        if (string.IsNullOrWhiteSpace(result[^1].RoadName) && !string.IsNullOrWhiteSpace(roadName))
+                        {
+                            result[^1].RoadName = roadName;
+                        }
+                        continue;
+                    }
+
+                    result.Add(new RoutePointDto
+                    {
+                        Lat = lat,
+                        Lng = lng,
+                        RoadName = roadName,
+                        IsMajorRoad = isMajor
+                    });
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static bool ClassifyStepAsMajorRoad(OsrmRouteStep step, string? roadName)
+    {
+        // 1. Có mã hiệu Quốc lộ / Cao tốc / Tỉnh lộ (VD: QL1A, QL13, QL22, CT01) -> chắc chắn đường chính
+        if (!string.IsNullOrWhiteSpace(step.Ref))
+        {
+            return true;
+        }
+
+        var lower = roadName?.ToLowerInvariant() ?? string.Empty;
+
+        // 2. Đường hẻm / đường nội bộ khu dân cư -> KHÔNG phải đường chính
+        if (lower.StartsWith("hẻm ") || lower.StartsWith("ngõ ") || lower.StartsWith("đường số ") || lower.StartsWith("khu "))
+        {
+            return false;
+        }
+
+        // 3. Trùng tên trục đường chính lớn tại TP.HCM
+        if (!string.IsNullOrWhiteSpace(lower) && MajorRoadKeywords.Any(k => lower.Contains(k, StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        // 4. Suy luận theo tốc độ thiết kế của OSRM (đường trục lớn có tốc độ thiết kế >= 30 km/h và đoạn dài >= 180m)
+        if (step.Distance >= 180.0 && step.Duration > 0.1)
+        {
+            var impliedSpeedKmh = (step.Distance / step.Duration) * 3.6;
+            if (impliedSpeedKmh >= 30.0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private sealed class OsrmRouteItem
     {
+        [JsonPropertyName("distance")]
+        public double Distance { get; set; }
+
+        [JsonPropertyName("duration")]
+        public double Duration { get; set; }
+
+        [JsonPropertyName("geometry")]
+        public OsrmGeoJsonGeometry? Geometry { get; set; }
+
+        [JsonPropertyName("legs")]
+        public List<OsrmRouteLeg>? Legs { get; set; }
+    }
+
+    private sealed class OsrmRouteLeg
+    {
+        [JsonPropertyName("steps")]
+        public List<OsrmRouteStep>? Steps { get; set; }
+    }
+
+    private sealed class OsrmRouteStep
+    {
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
+        [JsonPropertyName("ref")]
+        public string? Ref { get; set; }
+
         [JsonPropertyName("distance")]
         public double Distance { get; set; }
 
@@ -636,5 +835,26 @@ public class OsrmRoutingService(
     {
         [JsonPropertyName("coordinates")]
         public List<List<double>>? Coordinates { get; set; }
+    }
+
+    private sealed class OsrmNearestApiResponse
+    {
+        [JsonPropertyName("code")]
+        public string? Code { get; set; }
+
+        [JsonPropertyName("waypoints")]
+        public List<OsrmNearestWaypoint>? Waypoints { get; set; }
+    }
+
+    private sealed class OsrmNearestWaypoint
+    {
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
+        [JsonPropertyName("distance")]
+        public double Distance { get; set; }
+
+        [JsonPropertyName("location")]
+        public List<double>? Location { get; set; }
     }
 }

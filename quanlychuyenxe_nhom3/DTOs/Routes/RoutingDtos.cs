@@ -27,6 +27,8 @@ public class RouteSegmentTrafficDto
     public string TrafficLevel { get; set; } = "GREEN";
 
     public string? CongestionZoneName { get; set; }
+    public string? RoadName { get; set; }
+    public bool IsMajorRoad { get; set; }
     public double DistanceMeters { get; set; }
     public int EstimatedSeconds { get; set; }
 }
@@ -60,4 +62,18 @@ public class OsrmRoutePreviewRequest
     public List<GeoCoordinate> Waypoints { get; set; } = [];
 
     public bool ForceRefresh { get; set; }
+}
+
+/// <summary>
+/// Kết quả hút (snap) tọa độ GPS về đúng mặt đường gần nhất từ OSRM Nearest Service.
+/// </summary>
+public class SnappedPointDto
+{
+    public double OriginalLat { get; set; }
+    public double OriginalLng { get; set; }
+    public double SnappedLat { get; set; }
+    public double SnappedLng { get; set; }
+    public string RoadName { get; set; } = string.Empty;
+    public double OffsetMeters { get; set; }
+    public string Provider { get; set; } = "OSRM";
 }

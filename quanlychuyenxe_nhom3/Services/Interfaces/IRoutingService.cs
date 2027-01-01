@@ -39,6 +39,14 @@ public interface IRoutingService
     void InvalidateTripMemoryCache(int tripId);
 
     /// <summary>
+    /// Dùng OSRM Nearest Service để hút (snap) tọa độ GPS về đúng mặt đường bộ gần nhất và lấy tên đường thật.
+    /// </summary>
+    Task<SnappedPointDto> SnapToNearestRoadAsync(
+        double lat,
+        double lng,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Tính khoảng cách ngắn nhất (mét) từ vị trí GPS hiện tại tới Polyline (dùng kiểm tra lệch tuyến > 50m).
     /// </summary>
     double CalculateDistanceToPolylineMeters(double lat, double lng, IReadOnlyList<RoutePointDto> polyline);

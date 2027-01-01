@@ -40,6 +40,19 @@ public class RoutesApiController(
     }
 
     /// <summary>
+    /// Hút (snap) tọa độ GPS về đúng mặt đường gần nhất bằng OSRM Nearest Service và trả về tên đường thật.
+    /// </summary>
+    [HttpGet("nearest-road")]
+    public async Task<IActionResult> SnapToNearestRoad(
+        [FromQuery] double lat,
+        [FromQuery] double lng,
+        CancellationToken cancellationToken = default)
+    {
+        var snapped = await routingService.SnapToNearestRoadAsync(lat, lng, cancellationToken);
+        return Ok(new { success = true, data = snapped });
+    }
+
+    /// <summary>
     /// Lấy tuyến đường đã cache (Lớp 1 RAM -> Lớp 2 PostgreSQL) của một chuyến xe, hoặc ép gọi lại OSRM nếu forceReroute = true.
     /// </summary>
     [HttpGet("trips/{tripId:int}/cached")]

@@ -56,7 +56,14 @@ public enum OrderStatus
     Pending = 0,
     InTransit = 1,
     Delivered = 2,
-    Failed = 3
+    Failed = 3,
+    Assigned = 4
+}
+
+public enum CongestionSeverity
+{
+    Moderate = 1, // Hơi đông (màu cam)
+    Heavy = 2     // Kẹt nặng (màu đỏ)
 }
 
 public enum TollDetectionMethod
@@ -69,5 +76,6 @@ public enum EtaCalculationSource
 {
     OfflinePeakHourFallback = 0,
     RouteTemplateFallback = 1,
-    OsrmLive = 2
+    OsrmLive = 2,
+    LiveGpsEma = 3
 }

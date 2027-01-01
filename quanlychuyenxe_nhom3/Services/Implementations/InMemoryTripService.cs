@@ -308,11 +308,14 @@ public class InMemoryTripService(
             }
 
             var nextId = store.NextOrderId();
-            var order = new Order
+            var order = new ShipmentOrder
             {
                 Id = nextId,
                 OrderCode = $"ORD-{DateTime.UtcNow.AddHours(7):yyyy}-{nextId:000}",
                 TripId = request.TripId,
+                StopSequence = request.StopSequence,
+                DistrictId = request.DistrictId,
+                WardCode = request.WardCode?.Trim(),
                 CustomerName = request.CustomerName.Trim(),
                 CustomerPhone = request.CustomerPhone.Trim(),
                 DeliveryAddress = request.DeliveryAddress.Trim(),
@@ -517,7 +520,8 @@ public class InMemoryTripService(
 
         var orders = store.Orders
             .Where(o => o.TripId == trip.Id)
-            .OrderBy(o => o.Id)
+            .OrderBy(o => o.StopSequence ?? int.MaxValue)
+            .ThenBy(o => o.Id)
             .Select(MapOrder)
             .ToList();
 
@@ -545,17 +549,23 @@ public class InMemoryTripService(
         };
     }
 
-    private static OrderResponse MapOrder(Order o) => new()
+    private static OrderResponse MapOrder(ShipmentOrder o) => new()
     {
         Id = o.Id,
         OrderCode = o.OrderCode,
         TripId = o.TripId,
+        StopSequence = o.StopSequence,
+        DistrictId = o.DistrictId,
+        WardCode = o.WardCode,
         CustomerName = o.CustomerName,
         CustomerPhone = o.CustomerPhone,
         DeliveryAddress = o.DeliveryAddress,
+        DeliveryLat = o.DeliveryLat,
+        DeliveryLng = o.DeliveryLng,
         CargoDescription = o.CargoDescription,
         CargoWeightKg = o.CargoWeightKg,
         Status = o.Status,
+        EstimatedArrivalAtStopUtc = o.EstimatedArrivalAtStopUtc,
         DeliveredAt = o.DeliveredAt
     };
 }

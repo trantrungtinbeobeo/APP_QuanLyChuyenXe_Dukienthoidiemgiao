@@ -6,7 +6,7 @@ using quanlychuyenxe_nhom3.Services;
 namespace quanlychuyenxe_nhom3.Data;
 
 /// <summary>
-/// Nạp dữ liệu mẫu an toàn (idempotent) vào PostgreSQL khi bảng trips hoặc trip_gps_logs của chuyến 1 còn trống.
+/// Nạp dữ liệu mẫu an toàn (idempotent) vào PostgreSQL khi các bảng còn trống.
 /// Không làm sập ứng dụng nếu PostgreSQL chưa khởi chạy hoặc chưa áp dụng migration.
 /// </summary>
 public static class DbSeeder
@@ -21,7 +21,10 @@ public static class DbSeeder
                 return;
             }
 
-            await SeedTripsIfEmptyAsync(db, logger, cancellationToken);
+            await SeedDistrictsIfEmptyAsync(db, logger, cancellationToken);
+            await SeedSimulationAndCongestionZonesIfEmptyAsync(db, logger, cancellationToken);
+            await SeedDriversAndVehiclesIfEmptyAsync(db, logger, cancellationToken);
+            await SeedTripsAndOrdersIfEmptyAsync(db, logger, cancellationToken);
             await SeedTrip1GpsLogsIfEmptyAsync(db, logger, cancellationToken);
         }
         catch (Exception ex)
@@ -30,125 +33,510 @@ public static class DbSeeder
         }
     }
 
-    private static async Task SeedTripsIfEmptyAsync(
+    private static async Task SeedDistrictsIfEmptyAsync(
         AppDbContext db,
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        if (await db.Trips.AnyAsync(cancellationToken))
+        if (await db.Districts.AnyAsync(cancellationToken))
         {
             return;
         }
 
+        db.Districts.AddRange(
+            new District { Code = "TD", Name = "TP. Thủ Đức", City = "TP. Hồ Chí Minh", DirectionZone = "East", CenterLat = 10.8231, CenterLng = 106.7628 },
+            new District { Code = "Q1", Name = "Quận 1", City = "TP. Hồ Chí Minh", DirectionZone = "Center", CenterLat = 10.7769, CenterLng = 106.7009 },
+            new District { Code = "Q3", Name = "Quận 3", City = "TP. Hồ Chí Minh", DirectionZone = "Center", CenterLat = 10.7844, CenterLng = 106.6844 },
+            new District { Code = "BT", Name = "Quận Bình Thạnh", City = "TP. Hồ Chí Minh", DirectionZone = "East", CenterLat = 10.8038, CenterLng = 106.7091 },
+            new District { Code = "Q7", Name = "Quận 7", City = "TP. Hồ Chí Minh", DirectionZone = "South", CenterLat = 10.7340, CenterLng = 106.7218 },
+            new District { Code = "TB", Name = "Quận Tân Bình", City = "TP. Hồ Chí Minh", DirectionZone = "West", CenterLat = 10.8014, CenterLng = 106.6526 },
+            new District { Code = "BTN", Name = "Quận Bình Tân", City = "TP. Hồ Chí Minh", DirectionZone = "West", CenterLat = 10.7652, CenterLng = 106.6038 }
+        );
+
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("DbSeeder đã nạp sẵn 7 Quận/Huyện TP.HCM vào PostgreSQL.");
+    }
+
+    private static async Task SeedSimulationAndCongestionZonesIfEmptyAsync(
+        AppDbContext db,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        if (!await db.SimulationConfigs.AnyAsync(cancellationToken))
+        {
+            db.SimulationConfigs.Add(new SimulationConfig
+            {
+                Id = 1,
+                IsPeakHour = false,
+                PeakHourSpeedMultiplier = 0.65m,
+                DefaultCongestionSpeedKmh = 10.0,
+                UpdatedAtUtc = DateTimeOffset.UtcNow,
+                UpdatedBy = "DbSeeder"
+            });
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        if (await db.CongestionZones.AnyAsync(cancellationToken))
+        {
+            return;
+        }
+
+        var districts = await db.Districts.AsNoTracking().ToDictionaryAsync(d => d.Code, d => d.Id, cancellationToken);
+        int? GetDistrictId(string code) => districts.TryGetValue(code, out var id) ? id : null;
+        var nowUtc = DateTimeOffset.UtcNow;
+
+        db.CongestionZones.AddRange(
+            new CongestionZone
+            {
+                Code = "NUT_AN_PHU",
+                Name = "Nút giao An Phú (Mai Chí Thọ - Xa lộ Hà Nội)",
+                DistrictId = GetDistrictId("TD"),
+                Latitude = 10.7990,
+                Longitude = 106.7465,
+                RadiusMeters = 600,
+                Severity = CongestionSeverity.Heavy,
+                CongestionSpeedKmh = 8.0,
+                IsActive = false,
+                Description = "Nút giao cửa ngõ phía Đông thường ùn tắc nặng do xe container ra vào Cát Lái và cao tốc Long Thành.",
+                UpdatedAtUtc = nowUtc
+            },
+            new CongestionZone
+            {
+                Code = "VX_MY_THUY",
+                Name = "Vòng xoay Mỹ Thủy - Nguyễn Thị Định",
+                DistrictId = GetDistrictId("TD"),
+                Latitude = 10.7744,
+                Longitude = 106.7738,
+                RadiusMeters = 550,
+                Severity = CongestionSeverity.Heavy,
+                CongestionSpeedKmh = 9.0,
+                IsActive = false,
+                Description = "Điểm nghẽn cổ chai dẫn vào Cảng Cát Lái.",
+                UpdatedAtUtc = nowUtc
+            },
+            new CongestionZone
+            {
+                Code = "NT_HANG_XANH",
+                Name = "Ngã tư Hàng Xanh - Điện Biên Phủ",
+                DistrictId = GetDistrictId("BT"),
+                Latitude = 10.8013,
+                Longitude = 106.7113,
+                RadiusMeters = 450,
+                Severity = CongestionSeverity.Moderate,
+                CongestionSpeedKmh = 14.0,
+                IsActive = false,
+                Description = "Nút giao đông xe vào giờ cao điểm sáng/chiều kết nối Bình Thạnh - Quận 1.",
+                UpdatedAtUtc = nowUtc
+            },
+            new CongestionZone
+            {
+                Code = "CONG_HOA_LCC",
+                Name = "Trục Cộng Hòa - Vòng xoay Lăng Cha Cả",
+                DistrictId = GetDistrictId("TB"),
+                Latitude = 10.8016,
+                Longitude = 106.6634,
+                RadiusMeters = 600,
+                Severity = CongestionSeverity.Heavy,
+                CongestionSpeedKmh = 10.0,
+                IsActive = false,
+                Description = "Tuyến cửa ngõ sân bay Tân Sơn Nhất thường kẹt kéo dài.",
+                UpdatedAtUtc = nowUtc
+            },
+            new CongestionZone
+            {
+                Code = "VX_DAN_CHU",
+                Name = "Vòng xoay Dân Chủ (CMT8 - 3 Tháng 2)",
+                DistrictId = GetDistrictId("Q3"),
+                Latitude = 10.7716,
+                Longitude = 106.6762,
+                RadiusMeters = 400,
+                Severity = CongestionSeverity.Moderate,
+                CongestionSpeedKmh = 13.0,
+                IsActive = false,
+                Description = "Vòng xoay trung tâm Quận 3 - Quận 10 mật độ xe máy dày đặc.",
+                UpdatedAtUtc = nowUtc
+            }
+        );
+
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("DbSeeder đã nạp sẵn cấu hình Simulation Mode và 5 điểm đen ùn tắc TP.HCM.");
+    }
+
+    private static async Task SeedDriversAndVehiclesIfEmptyAsync(
+        AppDbContext db,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
         var nowUtc = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(nowUtc.AddHours(7).DateTime);
 
-        var driver = await db.Drivers.FirstOrDefaultAsync(cancellationToken);
-        if (driver is null)
+        if (!await db.Drivers.AnyAsync(cancellationToken))
         {
-            driver = new Driver
-            {
-                FullName = "Nguyễn Văn Hùng",
-                Phone = "0903111222",
-                LicenseNumber = "790123456001",
-                LicenseClass = LicenseClass.C,
-                LicenseExpiryDate = today.AddYears(3),
-                Status = DriverStatus.Available,
-                CreatedAt = nowUtc
-            };
-            db.Drivers.Add(driver);
+            db.Drivers.AddRange(
+                new Driver
+                {
+                    FullName = "Nguyễn Văn Hùng",
+                    Phone = "0903111222",
+                    LicenseNumber = "790123456001",
+                    LicenseClass = LicenseClass.C,
+                    LicenseExpiryDate = today.AddYears(3),
+                    Status = DriverStatus.OnTrip,
+                    CreatedAt = nowUtc
+                },
+                new Driver
+                {
+                    FullName = "Trần Minh Tuấn",
+                    Phone = "0908222333",
+                    LicenseNumber = "790123456002",
+                    LicenseClass = LicenseClass.C,
+                    LicenseExpiryDate = today.AddYears(3),
+                    Status = DriverStatus.Available,
+                    CreatedAt = nowUtc
+                },
+                new Driver
+                {
+                    FullName = "Lê Hoàng Nam",
+                    Phone = "0912333444",
+                    LicenseNumber = "790123456003",
+                    LicenseClass = LicenseClass.B2,
+                    LicenseExpiryDate = today.AddYears(2),
+                    Status = DriverStatus.Available,
+                    CreatedAt = nowUtc
+                }
+            );
         }
 
-        var vehicle = await db.Vehicles.FirstOrDefaultAsync(cancellationToken);
-        if (vehicle is null)
+        if (!await db.Vehicles.AnyAsync(cancellationToken))
         {
-            vehicle = new Vehicle
-            {
-                LicensePlate = "51C-456.78",
-                VehicleType = "Xe tải thùng kín Hyundai Mighty 1.9T",
-                PayloadCapacityTons = 1.9m,
-                BotVehicleGroup = BotVehicleGroup.Group1_Under2Tons,
-                RequiredLicenseClass = LicenseClass.B2,
-                FuelNormPer100Km = 10.5m,
-                FuelType = FuelType.Diesel,
-                Status = VehicleStatus.Available,
-                CreatedAt = nowUtc
-            };
-            db.Vehicles.Add(vehicle);
+            db.Vehicles.AddRange(
+                new Vehicle
+                {
+                    LicensePlate = "51C-456.78",
+                    VehicleType = "Xe tải thùng kín Hyundai Mighty 1.9T",
+                    PayloadCapacityTons = 1.9m,
+                    BotVehicleGroup = BotVehicleGroup.Group1_Under2Tons,
+                    RequiredLicenseClass = LicenseClass.B2,
+                    FuelNormPer100Km = 10.5m,
+                    FuelType = FuelType.Diesel,
+                    Status = VehicleStatus.InTransit,
+                    CreatedAt = nowUtc
+                },
+                new Vehicle
+                {
+                    LicensePlate = "51D-889.12",
+                    VehicleType = "Xe tải Isuzu NQR 5 tấn",
+                    PayloadCapacityTons = 5.0m,
+                    BotVehicleGroup = BotVehicleGroup.Group3_From4To10Tons,
+                    RequiredLicenseClass = LicenseClass.C,
+                    FuelNormPer100Km = 16.0m,
+                    FuelType = FuelType.Diesel,
+                    Status = VehicleStatus.Available,
+                    CreatedAt = nowUtc
+                },
+                new Vehicle
+                {
+                    LicensePlate = "51C-702.34",
+                    VehicleType = "Xe tải van Suzuki Blind Van 0.75T (nội thành)",
+                    PayloadCapacityTons = 0.75m,
+                    BotVehicleGroup = BotVehicleGroup.Group1_Under2Tons,
+                    RequiredLicenseClass = LicenseClass.B2,
+                    FuelNormPer100Km = 7.5m,
+                    FuelType = FuelType.Gasoline,
+                    Status = VehicleStatus.Available,
+                    CreatedAt = nowUtc
+                }
+            );
         }
 
         await db.SaveChangesAsync(cancellationToken);
+    }
 
-        var trip1 = new Trip
+    private static async Task SeedTripsAndOrdersIfEmptyAsync(
+        AppDbContext db,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        var nowUtc = DateTimeOffset.UtcNow;
+        var districts = await db.Districts.AsNoTracking().ToDictionaryAsync(d => d.Code, d => d.Id, cancellationToken);
+        int RequireDistrict(string code) => districts.TryGetValue(code, out var id) ? id : districts.Values.First();
+
+        Trip? trip1 = await db.Trips.FirstOrDefaultAsync(t => t.TripCode == "TR-HCM-001", cancellationToken);
+        Trip? trip2 = await db.Trips.FirstOrDefaultAsync(t => t.TripCode == "TR-HCM-002", cancellationToken);
+
+        if (!await db.Trips.AnyAsync(cancellationToken))
         {
-            TripCode = "TR-HCM-001",
-            OriginAddress = "Kho Tổng Thủ Đức, Xa lộ Hà Nội, TP. Thủ Đức, TP.HCM",
-            OriginLat = 10.8491,
-            OriginLng = 106.7717,
-            DestinationAddress = "Cảng Cát Lái, Đường Nguyễn Thị Định, TP. Thủ Đức, TP.HCM",
-            DestinationLat = 10.7662,
-            DestinationLng = 106.7876,
-            PlannedDepartureTime = nowUtc.AddMinutes(-24),
-            ActualDepartureTime = nowUtc.AddMinutes(-22),
-            EstimatedArrivalTime = nowUtc.AddMinutes(16),
-            PlannedDistanceKm = 14.50m,
-            CongestionFactor = 1.25m,
-            EstimatedDurationMinutes = 38,
-            EtaSource = EtaCalculationSource.OfflinePeakHourFallback,
-            SelectedRouteName = "Xa lộ Hà Nội - Mai Chí Thọ - Đồng Văn Cống",
-            Status = TripStatus.InProgress,
-            Notes = "Chuyến mẫu nội thành TP.HCM dùng kiểm thử đồng bộ GPS & Route Plan",
-            CreatedAt = nowUtc.AddHours(-1)
-        };
+            var drivers = await db.Drivers.OrderBy(d => d.Id).ToListAsync(cancellationToken);
+            var vehicles = await db.Vehicles.OrderBy(v => v.Id).ToListAsync(cancellationToken);
 
-        var trip2 = new Trip
-        {
-            TripCode = "TR-HCM-002",
-            OriginAddress = "Kho Trung Chuyển Bình Tân, Đường Kinh Dương Vương, TP.HCM",
-            OriginLat = 10.7652,
-            OriginLng = 106.6038,
-            DestinationAddress = "Chi nhánh Cà phê Võ Văn Tần, Quận 3, TP.HCM",
-            DestinationLat = 10.7758,
-            DestinationLng = 106.6889,
-            PlannedDepartureTime = nowUtc.AddHours(2),
-            EstimatedArrivalTime = nowUtc.AddHours(2).AddMinutes(35),
-            PlannedDistanceKm = 11.20m,
-            CongestionFactor = 1.35m,
-            EstimatedDurationMinutes = 35,
-            EtaSource = EtaCalculationSource.OfflinePeakHourFallback,
-            SelectedRouteName = "Kinh Dương Vương - Hồng Bàng - Võ Văn Tần",
-            Status = TripStatus.Scheduled,
-            Notes = "Giao nguyên liệu cà phê bổ sung chi nhánh Quận 3",
-            CreatedAt = nowUtc
-        };
-
-        db.Trips.AddRange(trip1, trip2);
-        await db.SaveChangesAsync(cancellationToken);
-
-        db.TripAssignments.AddRange(
-            new TripAssignment
+            trip1 = new Trip
             {
-                TripId = trip1.Id,
-                VehicleId = vehicle.Id,
-                DriverId = driver.Id,
-                ShiftStart = trip1.PlannedDepartureTime,
-                ShiftEnd = trip1.EstimatedArrivalTime.AddMinutes(30),
-                AssignedAt = nowUtc,
-                IsActive = true
+                TripCode = "TR-HCM-001",
+                PrimaryDistrictId = RequireDistrict("TD"),
+                OriginAddress = "Kho Tổng Thủ Đức, Xa lộ Hà Nội, TP. Thủ Đức, TP.HCM",
+                OriginLat = 10.8491,
+                OriginLng = 106.7717,
+                DestinationAddress = "Cảng Cát Lái, Đường Nguyễn Thị Định, TP. Thủ Đức, TP.HCM",
+                DestinationLat = 10.7662,
+                DestinationLng = 106.7876,
+                PlannedDepartureTime = nowUtc.AddMinutes(-24),
+                ActualDepartureTime = nowUtc.AddMinutes(-22),
+                EstimatedArrivalTime = nowUtc.AddMinutes(16),
+                PlannedDistanceKm = 14.50m,
+                CongestionFactor = 1.25m,
+                EstimatedDurationMinutes = 38,
+                EtaSource = EtaCalculationSource.OfflinePeakHourFallback,
+                SelectedRouteName = "Xa lộ Hà Nội - Mai Chí Thọ - Đồng Văn Cống",
+                Status = TripStatus.InProgress,
+                Notes = "Chuyến mẫu nội thành TP.HCM gom 2 điểm dừng hướng Cát Lái",
+                CreatedAt = nowUtc.AddHours(-1)
+            };
+
+            trip2 = new Trip
+            {
+                TripCode = "TR-HCM-002",
+                PrimaryDistrictId = RequireDistrict("Q3"),
+                OriginAddress = "Kho Trung Chuyển Bình Tân, Đường Kinh Dương Vương, TP.HCM",
+                OriginLat = 10.7652,
+                OriginLng = 106.6038,
+                DestinationAddress = "Chi nhánh Cà phê Võ Văn Tần, Quận 3, TP.HCM",
+                DestinationLat = 10.7758,
+                DestinationLng = 106.6889,
+                PlannedDepartureTime = nowUtc.AddHours(2),
+                EstimatedArrivalTime = nowUtc.AddHours(2).AddMinutes(35),
+                PlannedDistanceKm = 11.20m,
+                CongestionFactor = 1.35m,
+                EstimatedDurationMinutes = 35,
+                EtaSource = EtaCalculationSource.OfflinePeakHourFallback,
+                SelectedRouteName = "Kinh Dương Vương - Hồng Bàng - Võ Văn Tần",
+                Status = TripStatus.Scheduled,
+                Notes = "Giao nguyên liệu cà phê bổ sung chi nhánh Quận 3",
+                CreatedAt = nowUtc
+            };
+
+            db.Trips.AddRange(trip1, trip2);
+            await db.SaveChangesAsync(cancellationToken);
+
+            if (drivers.Count > 0 && vehicles.Count > 0)
+            {
+                db.TripAssignments.AddRange(
+                    new TripAssignment
+                    {
+                        TripId = trip1.Id,
+                        VehicleId = vehicles[0].Id,
+                        DriverId = drivers[0].Id,
+                        ShiftStart = trip1.PlannedDepartureTime,
+                        ShiftEnd = trip1.EstimatedArrivalTime.AddMinutes(30),
+                        AssignedAt = nowUtc,
+                        IsActive = true
+                    },
+                    new TripAssignment
+                    {
+                        TripId = trip2.Id,
+                        VehicleId = vehicles.Count > 1 ? vehicles[1].Id : vehicles[0].Id,
+                        DriverId = drivers.Count > 1 ? drivers[1].Id : drivers[0].Id,
+                        ShiftStart = trip2.PlannedDepartureTime,
+                        ShiftEnd = trip2.EstimatedArrivalTime.AddMinutes(30),
+                        AssignedAt = nowUtc,
+                        IsActive = true
+                    });
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            logger.LogInformation("DbSeeder đã nạp sẵn 2 chuyến xe mẫu TP.HCM vào PostgreSQL.");
+        }
+
+        if (await db.ShipmentOrders.AnyAsync(cancellationToken))
+        {
+            return;
+        }
+
+        var orders = new List<ShipmentOrder>
+        {
+            // 2 đơn đã gom vào chuyến TR-HCM-001 theo StopSequence 1 -> 2
+            new()
+            {
+                OrderCode = "ORD-HCM-001",
+                TripId = trip1?.Id,
+                StopSequence = trip1 is not null ? 1 : null,
+                DistrictId = RequireDistrict("TD"),
+                WardCode = "AN_PHU",
+                CustomerName = "Siêu thị Mega Market An Phú",
+                CustomerPhone = "0903100001",
+                DeliveryAddress = "Khu đô thị An Phú - An Khánh, TP. Thủ Đức, TP.HCM",
+                DeliveryLat = 10.7995,
+                DeliveryLng = 106.7468,
+                CargoDescription = "Thùng hàng tiêu dùng nhanh (FMCG)",
+                CargoWeightKg = 420m,
+                Status = trip1 is not null ? OrderStatus.InTransit : OrderStatus.Pending,
+                CreatedAt = nowUtc.AddHours(-2)
             },
-            new TripAssignment
+            new()
             {
-                TripId = trip2.Id,
-                VehicleId = vehicle.Id,
-                DriverId = driver.Id,
-                ShiftStart = trip2.PlannedDepartureTime,
-                ShiftEnd = trip2.EstimatedArrivalTime.AddMinutes(30),
-                AssignedAt = nowUtc,
-                IsActive = true
-            });
+                OrderCode = "ORD-HCM-002",
+                TripId = trip1?.Id,
+                StopSequence = trip1 is not null ? 2 : null,
+                DistrictId = RequireDistrict("TD"),
+                WardCode = "CAT_LAI",
+                CustomerName = "Kho Ngoại Quan Cảng Cát Lái",
+                CustomerPhone = "0903100002",
+                DeliveryAddress = "Đường Nguyễn Thị Định, Cảng Cát Lái, TP. Thủ Đức, TP.HCM",
+                DeliveryLat = 10.7662,
+                DeliveryLng = 106.7876,
+                CargoDescription = "Linh kiện điện tử đóng kiện gỗ",
+                CargoWeightKg = 680m,
+                Status = trip1 is not null ? OrderStatus.InTransit : OrderStatus.Pending,
+                CreatedAt = nowUtc.AddHours(-2)
+            },
 
+            // 1 đơn đã gom vào chuyến TR-HCM-002 theo StopSequence 1
+            new()
+            {
+                OrderCode = "ORD-HCM-003",
+                TripId = trip2?.Id,
+                StopSequence = trip2 is not null ? 1 : null,
+                DistrictId = RequireDistrict("Q3"),
+                WardCode = "VO_THI_SAU",
+                CustomerName = "Chi nhánh Cà phê Võ Văn Tần",
+                CustomerPhone = "0903100003",
+                DeliveryAddress = "142 Võ Văn Tần, Phường Võ Thị Sáu, Quận 3, TP.HCM",
+                DeliveryLat = 10.7758,
+                DeliveryLng = 106.6889,
+                CargoDescription = "Hạt cà phê rang xay & ly giấy",
+                CargoWeightKg = 310m,
+                Status = trip2 is not null ? OrderStatus.Assigned : OrderStatus.Pending,
+                CreatedAt = nowUtc.AddHours(-1)
+            },
+
+            // --- 3 đơn Pending cùng TP. Thủ Đức (phục vụ demo lọc theo Quận & gom 2-4 đơn thành 1 Trip) ---
+            new()
+            {
+                OrderCode = "ORD-HCM-004",
+                DistrictId = RequireDistrict("TD"),
+                WardCode = "LINH_TRUNG",
+                CustomerName = "Cửa hàng Điện máy Thủ Đức",
+                CustomerPhone = "0908200004",
+                DeliveryAddress = "128 Võ Văn Ngân, P. Bình Thọ, TP. Thủ Đức, TP.HCM",
+                DeliveryLat = 10.8504,
+                DeliveryLng = 106.7623,
+                CargoDescription = "Thiết bị gia dụng đóng thùng",
+                CargoWeightKg = 250m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-50)
+            },
+            new()
+            {
+                OrderCode = "ORD-HCM-005",
+                DistrictId = RequireDistrict("TD"),
+                WardCode = "PHUOC_LONG_B",
+                CustomerName = "Kho Phân Phối Đỗ Xuân Hợp",
+                CustomerPhone = "0908200005",
+                DeliveryAddress = "260 Đỗ Xuân Hợp, P. Phước Long A, TP. Thủ Đức, TP.HCM",
+                DeliveryLat = 10.8197,
+                DeliveryLng = 106.7746,
+                CargoDescription = "Vật tư đóng gói & màng co PE",
+                CargoWeightKg = 380m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-45)
+            },
+            new()
+            {
+                OrderCode = "ORD-HCM-006",
+                DistrictId = RequireDistrict("TD"),
+                WardCode = "THAO_DIEN",
+                CustomerName = "Chuỗi Thực Phẩm Sạch Thảo Điền",
+                CustomerPhone = "0908200006",
+                DeliveryAddress = "45 Xuân Thủy, P. Thảo Điền, TP. Thủ Đức, TP.HCM",
+                DeliveryLat = 10.8039,
+                DeliveryLng = 106.7335,
+                CargoDescription = "Nông sản đóng thùng lạnh",
+                CargoWeightKg = 290m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-40)
+            },
+
+            // --- 3 đơn Pending khu vực Trung tâm (Quận 1 & Bình Thạnh) ---
+            new()
+            {
+                OrderCode = "ORD-HCM-007",
+                DistrictId = RequireDistrict("BT"),
+                WardCode = "PHUONG_25",
+                CustomerName = "Văn phòng phẩm Điện Biên Phủ",
+                CustomerPhone = "0912300007",
+                DeliveryAddress = "480 Điện Biên Phủ, P.25, Q. Bình Thạnh, TP.HCM",
+                DeliveryLat = 10.8017,
+                DeliveryLng = 106.7145,
+                CargoDescription = "Giấy in A4 & văn phòng phẩm",
+                CargoWeightKg = 190m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-35)
+            },
+            new()
+            {
+                OrderCode = "ORD-HCM-008",
+                DistrictId = RequireDistrict("Q1"),
+                WardCode = "DA_KAO",
+                CustomerName = "Nhà sách Nguyễn Thị Minh Khai",
+                CustomerPhone = "0912300008",
+                DeliveryAddress = "62 Nguyễn Thị Minh Khai, P. Đa Kao, Quận 1, TP.HCM",
+                DeliveryLat = 10.7867,
+                DeliveryLng = 106.6994,
+                CargoDescription = "Thùng sách giáo khoa & thiết bị học tập",
+                CargoWeightKg = 210m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-30)
+            },
+            new()
+            {
+                OrderCode = "ORD-HCM-009",
+                DistrictId = RequireDistrict("Q1"),
+                WardCode = "BEN_NGHE",
+                CustomerName = "Cửa hàng Thời trang Lê Lợi",
+                CustomerPhone = "0912300009",
+                DeliveryAddress = "88 Lê Lợi, P. Bến Nghé, Quận 1, TP.HCM",
+                DeliveryLat = 10.7736,
+                DeliveryLng = 106.7007,
+                CargoDescription = "Kiện hàng may mặc xuất kho",
+                CargoWeightKg = 160m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-25)
+            },
+
+            // --- 2 đơn Pending khu vực Quận 7 ---
+            new()
+            {
+                OrderCode = "ORD-HCM-010",
+                DistrictId = RequireDistrict("Q7"),
+                WardCode = "TAN_PHONG",
+                CustomerName = "Siêu thị Nguyễn Văn Linh",
+                CustomerPhone = "0934400010",
+                DeliveryAddress = "469 Nguyễn Hữu Thọ, P. Tân Hưng, Quận 7, TP.HCM",
+                DeliveryLat = 10.7411,
+                DeliveryLng = 106.7021,
+                CargoDescription = "Đồ uống đóng lốc",
+                CargoWeightKg = 450m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-20)
+            },
+            new()
+            {
+                OrderCode = "ORD-HCM-011",
+                DistrictId = RequireDistrict("Q7"),
+                WardCode = "TAN_PHU",
+                CustomerName = "Trung tâm Hội nghị Phú Mỹ Hưng",
+                CustomerPhone = "0934400011",
+                DeliveryAddress = "799 Nguyễn Văn Linh, P. Tân Phú, Quận 7, TP.HCM",
+                DeliveryLat = 10.7294,
+                DeliveryLng = 106.7219,
+                CargoDescription = "Thiết bị âm thanh & vật tư sự kiện",
+                CargoWeightKg = 340m,
+                Status = OrderStatus.Pending,
+                CreatedAt = nowUtc.AddMinutes(-15)
+            }
+        };
+
+        db.ShipmentOrders.AddRange(orders);
         await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("DbSeeder đã nạp sẵn 1 tài xế, 1 xe tải và 2 chuyến xe TP.HCM vào PostgreSQL.");
+        logger.LogInformation("DbSeeder đã nạp sẵn {Count} đơn hàng mẫu (ShipmentOrders) có tọa độ thật tại TP.HCM.", orders.Count);
     }
 
     private static async Task SeedTrip1GpsLogsIfEmptyAsync(
@@ -175,27 +563,23 @@ public static class DbSeeder
             return;
         }
 
-        // 11 điểm chạy dọc theo tuyến Kho Thủ Đức -> Xa lộ Hà Nội -> An Phú -> Mai Chí Thọ -> Đồng Văn Cống
-        // (chừa lại 5 điểm cuối tới Cảng Cát Lái để nút Demo trên Web nối dài vệt xe thực tế)
         var routePoints = HcmcRoutePolylines.ThuDucToCatLai;
         var baseTimeUtc = DateTime.UtcNow.AddMinutes(-22);
         var syncedTimeUtc = DateTime.UtcNow;
 
         var seedSpecs = new (int PointIdx, int OffsetMin, double Speed, double Accuracy, bool IsOffline, string Signal)[]
         {
-            // 4 điểm đầu: Online 4G bình thường
             (0,  0, 26.5,  6.5, false, "OK"),
             (1,  2, 34.2,  7.0, false, "OK"),
             (2,  4, 38.0,  6.8, false, "OK"),
             (3,  6, 35.4,  7.5, false, "OK"),
-            // 4 điểm giữa: Rớt 4G vùng lõm sóng, ghi SQLite rồi đồng bộ lên sau
+            // 4 điểm vùng sóng yếu (lưu tạm bộ nhớ thiết bị rồi đồng bộ lên PostgreSQL khi có sóng)
             (4,  8, 31.0,  9.2, true,  "OK"),
             (5, 10, 29.8, 10.5, true,  "OK"),
             (6, 12, 33.6,  9.8, true,  "OK"),
             (7, 14, 27.4, 11.4, true,  "OK"),
-            // 1 điểm sự kiện: Qua hầm chui / gầm cầu vượt nút giao An Phú mất GPS
+            // 1 điểm qua hầm chui nút giao An Phú
             (8, 16, 21.5, 42.0, true,  "SIGNAL_LOST_TUNNEL"),
-            // 2 điểm cuối: Ra khỏi hầm, nối lại tín hiệu 4G trên Mai Chí Thọ -> Đồng Văn Cống
             (9, 18, 34.8,  7.2, false, "OK"),
             (10, 20, 36.2, 6.4, false, "OK")
         };

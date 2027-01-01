@@ -1,0 +1,36 @@
+using quanlychuyenxe_nhom3.DTOs.Common;
+using quanlychuyenxe_nhom3.DTOs.Routes;
+using quanlychuyenxe_nhom3.DTOs.Trips;
+
+namespace quanlychuyenxe_nhom3.Services.Interfaces;
+
+public interface IRoutingService
+{
+    /// <summary>
+    /// Lấy tuyến đường thực tế qua chuỗi điểm dừng bằng OSRM miễn phí (có RAM cache tự xóa & Fallback khi mất mạng),
+    /// đồng thời gắn màu cảnh báo ùn tắc theo Simulation Mode hiện tại.
+    /// </summary>
+    Task<ComputedRouteResult> GetRouteAsync(
+        IReadOnlyList<GeoCoordinate> waypoints,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lấy tuyến đường của một chuyến xe từ Cache 2 lớp (RAM -> PostgreSQL).
+    /// Chỉ gọi OSRM 1 lần khi bắt đầu chuyến (hoặc khi forceReroute = true do lệch tuyến > 50m).
+    /// </summary>
+    Task<ServiceResult<ComputedRouteResult>> GetOrCacheTripRouteAsync(
+        int tripId,
+        bool forceReroute = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Xóa bản ghi tuyến đường của một chuyến khỏi RAM cache (khi cần làm mới).
+    /// </summary>
+    void InvalidateTripMemoryCache(int tripId);
+
+    /// <summary>
+    /// Tính khoảng cách ngắn nhất (mét) từ vị trí GPS hiện tại tới Polyline (dùng kiểm tra lệch tuyến > 50m).
+    /// </summary>
+    double CalculateDistanceToPolylineMeters(double lat, double lng, IReadOnlyList<RoutePointDto> polyline);
+}

@@ -33,7 +33,7 @@ public class TollRecord
     public TollDetectionMethod DetectionMethod { get; set; } = TollDetectionMethod.DriverManual;
 
     /// <summary>
-    /// Idempotency key sinh từ điện thoại để chống ghi đúp khi đồng bộ lại từ SQLite offline.
+    /// Idempotency key sinh từ thiết bị tài xế để chống ghi đúp sự kiện qua trạm BOT.
     /// </summary>
     public Guid ClientEventId { get; set; } = Guid.NewGuid();
 }

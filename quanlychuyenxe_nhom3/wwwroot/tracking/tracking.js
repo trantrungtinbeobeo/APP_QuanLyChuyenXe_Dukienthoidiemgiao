@@ -291,7 +291,7 @@
       const curr = gpsLogs[i];
       const segColor = curr.isOfflineLog ? "#f97316" : "#10b981";
       const segLabel = curr.isOfflineLog
-        ? "Đoạn ghi Offline (SQLite đồng bộ sau)"
+        ? "Đoạn ghi lúc mất sóng (đồng bộ sau)"
         : "Đoạn trực tuyến có 4G";
 
       L.polyline(
@@ -315,7 +315,7 @@
       boundsCoords.push(pos);
 
       const timeVn = formatVnFullTime(log.recordedAtUtc);
-      const sourceText = log.isOfflineLog ? "Ghi Offline (SQLite)" : "Trực tuyến 4G";
+      const sourceText = log.isOfflineLog ? "Ghi lúc mất sóng" : "Trực tuyến 4G";
 
       if (log.signalState === "SIGNAL_LOST_TUNNEL") {
         L.marker(pos, { icon: createPinIcon("pin-tunnel", "⚠") })

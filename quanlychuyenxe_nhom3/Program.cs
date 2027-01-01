@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using quanlychuyenxe_nhom3.Data;
+using quanlychuyenxe_nhom3.Options;
 using quanlychuyenxe_nhom3.Services;
 using quanlychuyenxe_nhom3.Services.Implementations;
 using quanlychuyenxe_nhom3.Services.Interfaces;
@@ -25,7 +26,14 @@ builder.Services.AddScoped<ITollService, InMemoryTollService>();
 builder.Services.AddScoped<IFuelExpenseService, InMemoryFuelExpenseService>();
 builder.Services.AddScoped<ITripService, InMemoryTripService>();
 
-// Cấu hình PostgreSQL (EF Core) và dịch vụ đồng bộ GPS Offline-first
+// Cấu hình PostgreSQL (EF Core), dịch vụ GPS và dịch vụ OSRM Routing + Cache 2 lớp
+builder.Services.Configure<RoutingOptions>(builder.Configuration.GetSection(RoutingOptions.SectionName));
+builder.Services.AddSingleton<RouteMemoryCache>();
+builder.Services.AddHttpClient<IRoutingService, OsrmRoutingService>(client =>
+{
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("QuanLyChuyenXeNhom3/1.0");
+});
+
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddScoped<ITripGpsService, PostgresTripGpsService>();

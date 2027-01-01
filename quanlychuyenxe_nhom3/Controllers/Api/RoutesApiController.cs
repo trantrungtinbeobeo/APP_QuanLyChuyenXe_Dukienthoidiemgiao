@@ -5,7 +5,9 @@ using quanlychuyenxe_nhom3.Services.Interfaces;
 namespace quanlychuyenxe_nhom3.Controllers.Api;
 
 [Route("api/routes")]
-public class RoutesApiController(IEtaCalculationService etaService) : ApiControllerBase
+public class RoutesApiController(
+    IEtaCalculationService etaService,
+    IRoutingService routingService) : ApiControllerBase
 {
     [HttpGet("peak-rules")]
     public IActionResult GetPeakRules()
@@ -24,4 +26,29 @@ public class RoutesApiController(IEtaCalculationService etaService) : ApiControl
     [HttpPost("compare-offline")]
     public IActionResult CompareOffline([FromBody] RouteComparisonRequest request)
         => FromServiceResult(etaService.CompareRoutesOffline(request));
+
+    /// <summary>
+    /// Xem trước tuyến đường thực tế qua OSRM miễn phí (có RAM cache tự xóa & tô màu ùn tắc theo Simulation Mode).
+    /// </summary>
+    [HttpPost("osrm-preview")]
+    public async Task<IActionResult> PreviewOsrmRoute(
+        [FromBody] OsrmRoutePreviewRequest request,
+        CancellationToken cancellationToken)
+    {
+        var route = await routingService.GetRouteAsync(request.Waypoints, request.ForceRefresh, cancellationToken);
+        return Ok(new { success = true, data = route });
+    }
+
+    /// <summary>
+    /// Lấy tuyến đường đã cache (Lớp 1 RAM -> Lớp 2 PostgreSQL) của một chuyến xe, hoặc ép gọi lại OSRM nếu forceReroute = true.
+    /// </summary>
+    [HttpGet("trips/{tripId:int}/cached")]
+    public async Task<IActionResult> GetTripCachedRoute(
+        int tripId,
+        [FromQuery] bool forceReroute = false,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await routingService.GetOrCacheTripRouteAsync(tripId, forceReroute, cancellationToken);
+        return FromServiceResult(result);
+    }
 }

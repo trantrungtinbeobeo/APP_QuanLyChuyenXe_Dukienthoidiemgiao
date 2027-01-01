@@ -60,6 +60,13 @@ public class UpdateTripStatusRequest
 public class CreateOrderRequest
 {
     public int? TripId { get; set; }
+    public int? StopSequence { get; set; }
+
+    [Range(1, int.MaxValue, ErrorMessage = "Vui lòng chọn Quận/Huyện giao hàng (DistrictId).")]
+    public int DistrictId { get; set; } = 1;
+
+    [StringLength(20)]
+    public string? WardCode { get; set; }
 
     [Required(ErrorMessage = "Tên khách hàng là bắt buộc.")]
     [StringLength(150)]
@@ -95,12 +102,18 @@ public class OrderResponse
     public int Id { get; set; }
     public string OrderCode { get; set; } = string.Empty;
     public int? TripId { get; set; }
+    public int? StopSequence { get; set; }
+    public int DistrictId { get; set; }
+    public string? WardCode { get; set; }
     public string CustomerName { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public string DeliveryAddress { get; set; } = string.Empty;
+    public double DeliveryLat { get; set; }
+    public double DeliveryLng { get; set; }
     public string CargoDescription { get; set; } = string.Empty;
     public decimal CargoWeightKg { get; set; }
     public OrderStatus Status { get; set; }
+    public DateTimeOffset? EstimatedArrivalAtStopUtc { get; set; }
     public DateTimeOffset? DeliveredAt { get; set; }
 }
 

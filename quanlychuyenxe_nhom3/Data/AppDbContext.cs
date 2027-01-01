@@ -5,11 +5,14 @@ namespace quanlychuyenxe_nhom3.Data;
 
 public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
+    public DbSet<District> Districts => Set<District>();
     public DbSet<Vehicle> Vehicles => Set<Vehicle>();
     public DbSet<Driver> Drivers => Set<Driver>();
     public DbSet<Trip> Trips => Set<Trip>();
     public DbSet<TripAssignment> TripAssignments => Set<TripAssignment>();
-    public DbSet<Order> Orders => Set<Order>();
+    public DbSet<ShipmentOrder> ShipmentOrders => Set<ShipmentOrder>();
+    public DbSet<SimulationConfig> SimulationConfigs => Set<SimulationConfig>();
+    public DbSet<CongestionZone> CongestionZones => Set<CongestionZone>();
     public DbSet<TollStation> TollStations => Set<TollStation>();
     public DbSet<TollFeeRate> TollFeeRates => Set<TollFeeRate>();
     public DbSet<TollRecord> TollRecords => Set<TollRecord>();
@@ -22,6 +25,17 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<District>(entity =>
+        {
+            entity.ToTable("districts");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Code).IsRequired().HasMaxLength(20);
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.Property(x => x.Name).IsRequired().HasMaxLength(100);
+            entity.Property(x => x.City).IsRequired().HasMaxLength(100);
+            entity.Property(x => x.DirectionZone).IsRequired().HasMaxLength(50);
+        });
 
         modelBuilder.Entity<Vehicle>(entity =>
         {
@@ -57,6 +71,15 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             entity.Property(x => x.PlannedDistanceKm).HasPrecision(10, 2);
             entity.Property(x => x.ActualDistanceKm).HasPrecision(10, 2);
             entity.Property(x => x.CongestionFactor).HasPrecision(5, 2);
+
+            entity.Property(x => x.CachedPolylineJson).HasColumnType("text");
+            entity.Property(x => x.RouteProvider).HasMaxLength(32);
+            entity.Property(x => x.TrafficAdvisoryMessage).HasMaxLength(200);
+
+            entity.HasOne(x => x.PrimaryDistrict)
+                .WithMany()
+                .HasForeignKey(x => x.PrimaryDistrictId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<TripAssignment>(entity =>
@@ -81,21 +104,53 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
-        modelBuilder.Entity<Order>(entity =>
+        modelBuilder.Entity<ShipmentOrder>(entity =>
         {
-            entity.ToTable("orders");
+            entity.ToTable("shipment_orders");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.OrderCode).IsRequired().HasMaxLength(32);
             entity.HasIndex(x => x.OrderCode).IsUnique();
+            entity.Property(x => x.WardCode).HasMaxLength(20);
             entity.Property(x => x.CustomerName).IsRequired().HasMaxLength(150);
             entity.Property(x => x.CustomerPhone).IsRequired().HasMaxLength(20);
             entity.Property(x => x.DeliveryAddress).IsRequired().HasMaxLength(250);
             entity.Property(x => x.CargoDescription).IsRequired().HasMaxLength(200);
             entity.Property(x => x.CargoWeightKg).HasPrecision(10, 2);
 
-            entity.HasOne<Trip>()
+            entity.HasIndex(x => new { x.DistrictId, x.Status });
+            entity.HasIndex(x => new { x.TripId, x.StopSequence });
+
+            entity.HasOne(x => x.District)
                 .WithMany()
+                .HasForeignKey(x => x.DistrictId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.Trip)
+                .WithMany(t => t.Orders)
                 .HasForeignKey(x => x.TripId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<SimulationConfig>(entity =>
+        {
+            entity.ToTable("simulation_configs");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.PeakHourSpeedMultiplier).HasPrecision(5, 2);
+            entity.Property(x => x.UpdatedBy).HasMaxLength(100);
+        });
+
+        modelBuilder.Entity<CongestionZone>(entity =>
+        {
+            entity.ToTable("congestion_zones");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Code).IsRequired().HasMaxLength(32);
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.Property(x => x.Name).IsRequired().HasMaxLength(150);
+            entity.Property(x => x.Description).HasMaxLength(300);
+
+            entity.HasOne(x => x.District)
+                .WithMany()
+                .HasForeignKey(x => x.DistrictId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 

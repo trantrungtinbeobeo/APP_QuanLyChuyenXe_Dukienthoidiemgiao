@@ -8,11 +8,29 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace quanlychuyenxe_nhom3.Migrations;
 
 /// <inheritdoc />
-public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
+public partial class _20270101093341_InitialCafeFleetSchema : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.CreateTable(
+            name: "districts",
+            columns: table => new
+            {
+                Id = table.Column<int>(type: "integer", nullable: false)
+                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
+                Code = table.Column<string>(type: "character varying(20)", maxLength: 20, nullable: false),
+                Name = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),
+                City = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false),
+                DirectionZone = table.Column<string>(type: "character varying(50)", maxLength: 50, nullable: false),
+                CenterLat = table.Column<double>(type: "double precision", nullable: false),
+                CenterLng = table.Column<double>(type: "double precision", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_districts", x => x.Id);
+            });
+
         migrationBuilder.CreateTable(
             name: "drivers",
             columns: table => new
@@ -67,6 +85,23 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
             });
 
         migrationBuilder.CreateTable(
+            name: "simulation_configs",
+            columns: table => new
+            {
+                Id = table.Column<int>(type: "integer", nullable: false)
+                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
+                IsPeakHour = table.Column<bool>(type: "boolean", nullable: false),
+                PeakHourSpeedMultiplier = table.Column<decimal>(type: "numeric(5,2)", precision: 5, scale: 2, nullable: false),
+                DefaultCongestionSpeedKmh = table.Column<double>(type: "double precision", nullable: false),
+                UpdatedAtUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                UpdatedBy = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: true)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_simulation_configs", x => x.Id);
+            });
+
+        migrationBuilder.CreateTable(
             name: "toll_stations",
             columns: table => new
             {
@@ -102,38 +137,6 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
             });
 
         migrationBuilder.CreateTable(
-            name: "trips",
-            columns: table => new
-            {
-                Id = table.Column<int>(type: "integer", nullable: false)
-                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
-                TripCode = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
-                OriginAddress = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
-                OriginLat = table.Column<double>(type: "double precision", nullable: false),
-                OriginLng = table.Column<double>(type: "double precision", nullable: false),
-                DestinationAddress = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
-                DestinationLat = table.Column<double>(type: "double precision", nullable: false),
-                DestinationLng = table.Column<double>(type: "double precision", nullable: false),
-                PlannedDepartureTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
-                ActualDepartureTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
-                EstimatedArrivalTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
-                ActualArrivalTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
-                PlannedDistanceKm = table.Column<decimal>(type: "numeric(10,2)", precision: 10, scale: 2, nullable: false),
-                ActualDistanceKm = table.Column<decimal>(type: "numeric(10,2)", precision: 10, scale: 2, nullable: true),
-                CongestionFactor = table.Column<decimal>(type: "numeric(5,2)", precision: 5, scale: 2, nullable: false),
-                EstimatedDurationMinutes = table.Column<int>(type: "integer", nullable: false),
-                EtaSource = table.Column<int>(type: "integer", nullable: false),
-                SelectedRouteName = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: true),
-                Status = table.Column<int>(type: "integer", nullable: false),
-                Notes = table.Column<string>(type: "character varying(500)", maxLength: 500, nullable: true),
-                CreatedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
-            },
-            constraints: table =>
-            {
-                table.PrimaryKey("PK_trips", x => x.Id);
-            });
-
-        migrationBuilder.CreateTable(
             name: "vehicles",
             columns: table => new
             {
@@ -155,6 +158,84 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
             });
 
         migrationBuilder.CreateTable(
+            name: "congestion_zones",
+            columns: table => new
+            {
+                Id = table.Column<int>(type: "integer", nullable: false)
+                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
+                Code = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
+                Name = table.Column<string>(type: "character varying(150)", maxLength: 150, nullable: false),
+                DistrictId = table.Column<int>(type: "integer", nullable: true),
+                Latitude = table.Column<double>(type: "double precision", nullable: false),
+                Longitude = table.Column<double>(type: "double precision", nullable: false),
+                RadiusMeters = table.Column<double>(type: "double precision", nullable: false),
+                Severity = table.Column<int>(type: "integer", nullable: false),
+                CongestionSpeedKmh = table.Column<double>(type: "double precision", nullable: false),
+                IsActive = table.Column<bool>(type: "boolean", nullable: false),
+                Description = table.Column<string>(type: "character varying(300)", maxLength: 300, nullable: true),
+                UpdatedAtUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_congestion_zones", x => x.Id);
+                table.ForeignKey(
+                    name: "FK_congestion_zones_districts_DistrictId",
+                    column: x => x.DistrictId,
+                    principalTable: "districts",
+                    principalColumn: "Id",
+                    onDelete: ReferentialAction.SetNull);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "trips",
+            columns: table => new
+            {
+                Id = table.Column<int>(type: "integer", nullable: false)
+                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
+                TripCode = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
+                PrimaryDistrictId = table.Column<int>(type: "integer", nullable: true),
+                OriginAddress = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
+                OriginLat = table.Column<double>(type: "double precision", nullable: false),
+                OriginLng = table.Column<double>(type: "double precision", nullable: false),
+                DestinationAddress = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
+                DestinationLat = table.Column<double>(type: "double precision", nullable: false),
+                DestinationLng = table.Column<double>(type: "double precision", nullable: false),
+                PlannedDepartureTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                ActualDepartureTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
+                EstimatedArrivalTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                ActualArrivalTime = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
+                PlannedDistanceKm = table.Column<decimal>(type: "numeric(10,2)", precision: 10, scale: 2, nullable: false),
+                ActualDistanceKm = table.Column<decimal>(type: "numeric(10,2)", precision: 10, scale: 2, nullable: true),
+                CongestionFactor = table.Column<decimal>(type: "numeric(5,2)", precision: 5, scale: 2, nullable: false),
+                EstimatedDurationMinutes = table.Column<int>(type: "integer", nullable: false),
+                EtaSource = table.Column<int>(type: "integer", nullable: false),
+                SelectedRouteName = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: true),
+                CachedPolylineJson = table.Column<string>(type: "text", nullable: true),
+                BaseDistanceMeters = table.Column<double>(type: "double precision", nullable: true),
+                BaseDurationSeconds = table.Column<int>(type: "integer", nullable: true),
+                RouteProvider = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: true),
+                RouteCachedAtUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
+                RouteRerouteCount = table.Column<int>(type: "integer", nullable: false),
+                SmoothedSpeedKmh = table.Column<double>(type: "double precision", nullable: true),
+                LastBroadcastEtaUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
+                LastDelayMinutes = table.Column<int>(type: "integer", nullable: false),
+                TrafficAdvisoryMessage = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: true),
+                Status = table.Column<int>(type: "integer", nullable: false),
+                Notes = table.Column<string>(type: "character varying(500)", maxLength: 500, nullable: true),
+                CreatedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_trips", x => x.Id);
+                table.ForeignKey(
+                    name: "FK_trips_districts_PrimaryDistrictId",
+                    column: x => x.PrimaryDistrictId,
+                    principalTable: "districts",
+                    principalColumn: "Id",
+                    onDelete: ReferentialAction.SetNull);
+            });
+
+        migrationBuilder.CreateTable(
             name: "toll_fee_rates",
             columns: table => new
             {
@@ -172,64 +253,6 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
                     name: "FK_toll_fee_rates_toll_stations_TollStationId",
                     column: x => x.TollStationId,
                     principalTable: "toll_stations",
-                    principalColumn: "Id",
-                    onDelete: ReferentialAction.Cascade);
-            });
-
-        migrationBuilder.CreateTable(
-            name: "orders",
-            columns: table => new
-            {
-                Id = table.Column<int>(type: "integer", nullable: false)
-                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
-                OrderCode = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
-                TripId = table.Column<int>(type: "integer", nullable: true),
-                CustomerName = table.Column<string>(type: "character varying(150)", maxLength: 150, nullable: false),
-                CustomerPhone = table.Column<string>(type: "character varying(20)", maxLength: 20, nullable: false),
-                DeliveryAddress = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
-                DeliveryLat = table.Column<double>(type: "double precision", nullable: false),
-                DeliveryLng = table.Column<double>(type: "double precision", nullable: false),
-                CargoDescription = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
-                CargoWeightKg = table.Column<decimal>(type: "numeric(10,2)", precision: 10, scale: 2, nullable: false),
-                Status = table.Column<int>(type: "integer", nullable: false),
-                DeliveredAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
-                CreatedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
-            },
-            constraints: table =>
-            {
-                table.PrimaryKey("PK_orders", x => x.Id);
-                table.ForeignKey(
-                    name: "FK_orders_trips_TripId",
-                    column: x => x.TripId,
-                    principalTable: "trips",
-                    principalColumn: "Id",
-                    onDelete: ReferentialAction.SetNull);
-            });
-
-        migrationBuilder.CreateTable(
-            name: "trip_gps_logs",
-            columns: table => new
-            {
-                Id = table.Column<long>(type: "bigint", nullable: false)
-                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
-                ClientLogId = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
-                TripId = table.Column<int>(type: "integer", nullable: false),
-                Latitude = table.Column<double>(type: "double precision", nullable: false),
-                Longitude = table.Column<double>(type: "double precision", nullable: false),
-                SpeedKmh = table.Column<double>(type: "double precision", nullable: false),
-                AccuracyM = table.Column<double>(type: "double precision", nullable: false),
-                IsOfflineLog = table.Column<bool>(type: "boolean", nullable: false),
-                SignalState = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false, defaultValue: "OK"),
-                RecordedAtUtc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
-                SyncedAtUtc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
-            },
-            constraints: table =>
-            {
-                table.PrimaryKey("PK_trip_gps_logs", x => x.Id);
-                table.ForeignKey(
-                    name: "FK_trip_gps_logs_trips_TripId",
-                    column: x => x.TripId,
-                    principalTable: "trips",
                     principalColumn: "Id",
                     onDelete: ReferentialAction.Cascade);
             });
@@ -267,6 +290,46 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
                     principalTable: "vehicles",
                     principalColumn: "Id",
                     onDelete: ReferentialAction.Restrict);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "shipment_orders",
+            columns: table => new
+            {
+                Id = table.Column<int>(type: "integer", nullable: false)
+                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
+                OrderCode = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
+                TripId = table.Column<int>(type: "integer", nullable: true),
+                StopSequence = table.Column<int>(type: "integer", nullable: true),
+                DistrictId = table.Column<int>(type: "integer", nullable: false),
+                WardCode = table.Column<string>(type: "character varying(20)", maxLength: 20, nullable: true),
+                CustomerName = table.Column<string>(type: "character varying(150)", maxLength: 150, nullable: false),
+                CustomerPhone = table.Column<string>(type: "character varying(20)", maxLength: 20, nullable: false),
+                DeliveryAddress = table.Column<string>(type: "character varying(250)", maxLength: 250, nullable: false),
+                DeliveryLat = table.Column<double>(type: "double precision", nullable: false),
+                DeliveryLng = table.Column<double>(type: "double precision", nullable: false),
+                CargoDescription = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                CargoWeightKg = table.Column<decimal>(type: "numeric(10,2)", precision: 10, scale: 2, nullable: false),
+                Status = table.Column<int>(type: "integer", nullable: false),
+                EstimatedArrivalAtStopUtc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
+                DeliveredAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
+                CreatedAt = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_shipment_orders", x => x.Id);
+                table.ForeignKey(
+                    name: "FK_shipment_orders_districts_DistrictId",
+                    column: x => x.DistrictId,
+                    principalTable: "districts",
+                    principalColumn: "Id",
+                    onDelete: ReferentialAction.Restrict);
+                table.ForeignKey(
+                    name: "FK_shipment_orders_trips_TripId",
+                    column: x => x.TripId,
+                    principalTable: "trips",
+                    principalColumn: "Id",
+                    onDelete: ReferentialAction.SetNull);
             });
 
         migrationBuilder.CreateTable(
@@ -343,6 +406,51 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
                     onDelete: ReferentialAction.Restrict);
             });
 
+        migrationBuilder.CreateTable(
+            name: "trip_gps_logs",
+            columns: table => new
+            {
+                Id = table.Column<long>(type: "bigint", nullable: false)
+                    .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
+                ClientLogId = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
+                TripId = table.Column<int>(type: "integer", nullable: false),
+                Latitude = table.Column<double>(type: "double precision", nullable: false),
+                Longitude = table.Column<double>(type: "double precision", nullable: false),
+                SpeedKmh = table.Column<double>(type: "double precision", nullable: false),
+                AccuracyM = table.Column<double>(type: "double precision", nullable: false),
+                IsOfflineLog = table.Column<bool>(type: "boolean", nullable: false),
+                SignalState = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false, defaultValue: "OK"),
+                RecordedAtUtc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                SyncedAtUtc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_trip_gps_logs", x => x.Id);
+                table.ForeignKey(
+                    name: "FK_trip_gps_logs_trips_TripId",
+                    column: x => x.TripId,
+                    principalTable: "trips",
+                    principalColumn: "Id",
+                    onDelete: ReferentialAction.Cascade);
+            });
+
+        migrationBuilder.CreateIndex(
+            name: "IX_congestion_zones_Code",
+            table: "congestion_zones",
+            column: "Code",
+            unique: true);
+
+        migrationBuilder.CreateIndex(
+            name: "IX_congestion_zones_DistrictId",
+            table: "congestion_zones",
+            column: "DistrictId");
+
+        migrationBuilder.CreateIndex(
+            name: "IX_districts_Code",
+            table: "districts",
+            column: "Code",
+            unique: true);
+
         migrationBuilder.CreateIndex(
             name: "IX_drivers_LicenseNumber",
             table: "drivers",
@@ -361,15 +469,20 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
             column: "VehicleId");
 
         migrationBuilder.CreateIndex(
-            name: "IX_orders_OrderCode",
-            table: "orders",
+            name: "IX_shipment_orders_DistrictId_Status",
+            table: "shipment_orders",
+            columns: new[] { "DistrictId", "Status" });
+
+        migrationBuilder.CreateIndex(
+            name: "IX_shipment_orders_OrderCode",
+            table: "shipment_orders",
             column: "OrderCode",
             unique: true);
 
         migrationBuilder.CreateIndex(
-            name: "IX_orders_TripId",
-            table: "orders",
-            column: "TripId");
+            name: "IX_shipment_orders_TripId_StopSequence",
+            table: "shipment_orders",
+            columns: new[] { "TripId", "StopSequence" });
 
         migrationBuilder.CreateIndex(
             name: "IX_toll_fee_rates_TollStationId_BotVehicleGroup_EffectiveFrom",
@@ -425,6 +538,11 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
             unique: true);
 
         migrationBuilder.CreateIndex(
+            name: "IX_trips_PrimaryDistrictId",
+            table: "trips",
+            column: "PrimaryDistrictId");
+
+        migrationBuilder.CreateIndex(
             name: "IX_trips_TripCode",
             table: "trips",
             column: "TripCode",
@@ -441,16 +559,22 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.DropTable(
+            name: "congestion_zones");
+
+        migrationBuilder.DropTable(
             name: "fuel_expenses");
 
         migrationBuilder.DropTable(
             name: "fuel_price_configs");
 
         migrationBuilder.DropTable(
-            name: "orders");
+            name: "route_templates");
 
         migrationBuilder.DropTable(
-            name: "route_templates");
+            name: "shipment_orders");
+
+        migrationBuilder.DropTable(
+            name: "simulation_configs");
 
         migrationBuilder.DropTable(
             name: "toll_fee_rates");
@@ -478,5 +602,8 @@ public partial class _20261230064936_InitialPostgresWithGpsLogs : Migration
 
         migrationBuilder.DropTable(
             name: "trips");
+
+        migrationBuilder.DropTable(
+            name: "districts");
     }
 }

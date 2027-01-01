@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261230064936_InitialPostgresWithGpsLogs";
+    public override string LastMigrationId => "20270101093341_InitialCafeFleetSchema";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -27,6 +27,104 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.CongestionZone", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Code")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<double>("CongestionSpeedKmh")
+                    .HasColumnType("double precision");
+
+                b.Property<string>("Description")
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)");
+
+                b.Property<int?>("DistrictId")
+                    .HasColumnType("integer");
+
+                b.Property<bool>("IsActive")
+                    .HasColumnType("boolean");
+
+                b.Property<double>("Latitude")
+                    .HasColumnType("double precision");
+
+                b.Property<double>("Longitude")
+                    .HasColumnType("double precision");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasMaxLength(150)
+                    .HasColumnType("character varying(150)");
+
+                b.Property<double>("RadiusMeters")
+                    .HasColumnType("double precision");
+
+                b.Property<int>("Severity")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Code")
+                    .IsUnique();
+
+                b.HasIndex("DistrictId");
+
+                b.ToTable("congestion_zones");
+            });
+
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.District", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<double>("CenterLat")
+                    .HasColumnType("double precision");
+
+                b.Property<double>("CenterLng")
+                    .HasColumnType("double precision");
+
+                b.Property<string>("City")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("Code")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)");
+
+                b.Property<string>("DirectionZone")
+                    .IsRequired()
+                    .HasMaxLength(50)
+                    .HasColumnType("character varying(50)");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Code")
+                    .IsUnique();
+
+                b.ToTable("districts");
+            });
 
         modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.Driver", b =>
             {
@@ -153,7 +251,49 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("fuel_price_configs");
             });
 
-        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.Order", b =>
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.RouteTemplate", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int>("BaseDurationMinutes")
+                    .HasColumnType("integer");
+
+                b.Property<string>("DestinationArea")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<decimal>("DistanceKm")
+                    .HasPrecision(10, 2)
+                    .HasColumnType("numeric(10,2)");
+
+                b.Property<bool>("IsHighway")
+                    .HasColumnType("boolean");
+
+                b.Property<string>("OriginArea")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("RouteName")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.PrimitiveCollection<List<int>>("TollStationIds")
+                    .IsRequired()
+                    .HasColumnType("integer[]");
+
+                b.HasKey("Id");
+
+                b.ToTable("route_templates");
+            });
+
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.ShipmentOrder", b =>
             {
                 var id = b.Property<int>("Id")
                     .ValueGeneratedOnAdd()
@@ -197,6 +337,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<double>("DeliveryLng")
                     .HasColumnType("double precision");
 
+                b.Property<int>("DistrictId")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset?>("EstimatedArrivalAtStopUtc")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<string>("OrderCode")
                     .IsRequired()
                     .HasMaxLength(32)
@@ -205,20 +351,29 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("Status")
                     .HasColumnType("integer");
 
+                b.Property<int?>("StopSequence")
+                    .HasColumnType("integer");
+
                 b.Property<int?>("TripId")
                     .HasColumnType("integer");
+
+                b.Property<string>("WardCode")
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)");
 
                 b.HasKey("Id");
 
                 b.HasIndex("OrderCode")
                     .IsUnique();
 
-                b.HasIndex("TripId");
+                b.HasIndex("DistrictId", "Status");
 
-                b.ToTable("orders");
+                b.HasIndex("TripId", "StopSequence");
+
+                b.ToTable("shipment_orders");
             });
 
-        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.RouteTemplate", b =>
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.SimulationConfig", b =>
             {
                 var id = b.Property<int>("Id")
                     .ValueGeneratedOnAdd()
@@ -226,38 +381,26 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
-                b.Property<int>("BaseDurationMinutes")
-                    .HasColumnType("integer");
+                b.Property<double>("DefaultCongestionSpeedKmh")
+                    .HasColumnType("double precision");
 
-                b.Property<string>("DestinationArea")
-                    .IsRequired()
-                    .HasMaxLength(100)
-                    .HasColumnType("character varying(100)");
-
-                b.Property<decimal>("DistanceKm")
-                    .HasPrecision(10, 2)
-                    .HasColumnType("numeric(10,2)");
-
-                b.Property<bool>("IsHighway")
+                b.Property<bool>("IsPeakHour")
                     .HasColumnType("boolean");
 
-                b.Property<string>("OriginArea")
-                    .IsRequired()
+                b.Property<decimal>("PeakHourSpeedMultiplier")
+                    .HasPrecision(5, 2)
+                    .HasColumnType("numeric(5,2)");
+
+                b.Property<DateTimeOffset>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("UpdatedBy")
                     .HasMaxLength(100)
                     .HasColumnType("character varying(100)");
-
-                b.Property<string>("RouteName")
-                    .IsRequired()
-                    .HasMaxLength(200)
-                    .HasColumnType("character varying(200)");
-
-                b.PrimitiveCollection<List<int>>("TollStationIds")
-                    .IsRequired()
-                    .HasColumnType("integer[]");
 
                 b.HasKey("Id");
 
-                b.ToTable("route_templates");
+                b.ToTable("simulation_configs");
             });
 
         modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.TollFeeRate", b =>
@@ -419,6 +562,15 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasPrecision(10, 2)
                     .HasColumnType("numeric(10,2)");
 
+                b.Property<double?>("BaseDistanceMeters")
+                    .HasColumnType("double precision");
+
+                b.Property<int?>("BaseDurationSeconds")
+                    .HasColumnType("integer");
+
+                b.Property<string>("CachedPolylineJson")
+                    .HasColumnType("text");
+
                 b.Property<decimal>("CongestionFactor")
                     .HasPrecision(5, 2)
                     .HasColumnType("numeric(5,2)");
@@ -446,6 +598,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("EtaSource")
                     .HasColumnType("integer");
 
+                b.Property<DateTimeOffset?>("LastBroadcastEtaUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("LastDelayMinutes")
+                    .HasColumnType("integer");
+
                 b.Property<string>("Notes")
                     .HasMaxLength(500)
                     .HasColumnType("character varying(500)");
@@ -468,12 +626,32 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasPrecision(10, 2)
                     .HasColumnType("numeric(10,2)");
 
+                b.Property<int?>("PrimaryDistrictId")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset?>("RouteCachedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("RouteProvider")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<int>("RouteRerouteCount")
+                    .HasColumnType("integer");
+
                 b.Property<string>("SelectedRouteName")
                     .HasMaxLength(200)
                     .HasColumnType("character varying(200)");
 
+                b.Property<double?>("SmoothedSpeedKmh")
+                    .HasColumnType("double precision");
+
                 b.Property<int>("Status")
                     .HasColumnType("integer");
+
+                b.Property<string>("TrafficAdvisoryMessage")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
 
                 b.Property<string>("TripCode")
                     .IsRequired()
@@ -481,6 +659,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(32)");
 
                 b.HasKey("Id");
+
+                b.HasIndex("PrimaryDistrictId");
 
                 b.HasIndex("TripCode")
                     .IsUnique();
@@ -633,6 +813,16 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("vehicles");
             });
 
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.CongestionZone", b =>
+            {
+                b.HasOne("quanlychuyenxe_nhom3.Models.Entities.District", "District")
+                    .WithMany()
+                    .HasForeignKey("DistrictId")
+                    .OnDelete(DeleteBehavior.SetNull);
+
+                b.Navigation("District");
+            });
+
         modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.FuelExpense", b =>
             {
                 b.HasOne("quanlychuyenxe_nhom3.Models.Entities.Trip", null)
@@ -648,12 +838,22 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
             });
 
-        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.Order", b =>
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.ShipmentOrder", b =>
             {
-                b.HasOne("quanlychuyenxe_nhom3.Models.Entities.Trip", null)
+                b.HasOne("quanlychuyenxe_nhom3.Models.Entities.District", "District")
                     .WithMany()
+                    .HasForeignKey("DistrictId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("quanlychuyenxe_nhom3.Models.Entities.Trip", "Trip")
+                    .WithMany("Orders")
                     .HasForeignKey("TripId")
                     .OnDelete(DeleteBehavior.SetNull);
+
+                b.Navigation("District");
+
+                b.Navigation("Trip");
             });
 
         modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.TollFeeRate", b =>
@@ -686,6 +886,16 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
             });
 
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.Trip", b =>
+            {
+                b.HasOne("quanlychuyenxe_nhom3.Models.Entities.District", "PrimaryDistrict")
+                    .WithMany()
+                    .HasForeignKey("PrimaryDistrictId")
+                    .OnDelete(DeleteBehavior.SetNull);
+
+                b.Navigation("PrimaryDistrict");
+            });
+
         modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.TripAssignment", b =>
             {
                 b.HasOne("quanlychuyenxe_nhom3.Models.Entities.Driver", null)
@@ -716,6 +926,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("Trip");
+            });
+
+        modelBuilder.Entity("quanlychuyenxe_nhom3.Models.Entities.Trip", b =>
+            {
+                b.Navigation("Orders");
             });
 #pragma warning restore 612, 618
     }

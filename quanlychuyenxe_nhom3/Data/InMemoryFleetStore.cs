@@ -15,7 +15,7 @@ public class InMemoryFleetStore
     public List<Driver> Drivers { get; } = [];
     public List<Trip> Trips { get; } = [];
     public List<TripAssignment> TripAssignments { get; } = [];
-    public List<Order> Orders { get; } = [];
+    public List<ShipmentOrder> Orders { get; } = [];
     public List<TollStation> TollStations { get; } = [];
     public List<TollFeeRate> TollFeeRates { get; } = [];
     public List<TollRecord> TollRecords { get; } = [];
@@ -322,11 +322,13 @@ public class InMemoryFleetStore
         });
 
         Orders.AddRange([
-            new Order
+            new ShipmentOrder
             {
                 Id = NextOrderId(),
                 OrderCode = "ORD-2026-001",
                 TripId = trip1.Id,
+                StopSequence = 1,
+                DistrictId = 1,
                 CustomerName = "Công ty TNHH Linh Kiện Đồng Nai",
                 CustomerPhone = "02513888999",
                 DeliveryAddress = "Lô A4, KCN Amata, TP. Biên Hòa, Đồng Nai",
@@ -337,11 +339,13 @@ public class InMemoryFleetStore
                 Status = OrderStatus.InTransit,
                 CreatedAt = trip1.CreatedAt
             },
-            new Order
+            new ShipmentOrder
             {
                 Id = NextOrderId(),
                 OrderCode = "ORD-2026-002",
                 TripId = trip1.Id,
+                StopSequence = 2,
+                DistrictId = 1,
                 CustomerName = "Kho Phân Phối Hố Nai",
                 CustomerPhone = "02513777888",
                 DeliveryAddress = "QL1A, Hố Nai, TP. Biên Hòa, Đồng Nai",
@@ -403,11 +407,13 @@ public class InMemoryFleetStore
             IsActive = true
         });
 
-        Orders.Add(new Order
+        Orders.Add(new ShipmentOrder
         {
             Id = NextOrderId(),
             OrderCode = "ORD-2026-003",
             TripId = trip2.Id,
+            StopSequence = 1,
+            DistrictId = 6,
             CustomerName = "Nhà máy Bao Bì Long An",
             CustomerPhone = "02723666777",
             DeliveryAddress = "Đường số 3, KCN Bến Lức, Long An",

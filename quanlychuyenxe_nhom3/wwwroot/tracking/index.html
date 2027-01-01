@@ -10,18 +10,65 @@
     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
     crossorigin=""
   />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+  />
   <link rel="stylesheet" href="/tracking/tracking.css" />
 </head>
 <body>
+  <!-- ================= LOGIN OVERLAY (CHỈ DÀNH CHO TÀI KHOẢN QUẢN LÝ KHO TRÊN WEB) ================= -->
+  <div id="managerLoginOverlay" class="login-overlay">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-badge">☕</div>
+        <div>
+          <h2>CaféFleet • Cổng Quản Lý Kho</h2>
+          <p>Đăng nhập tài khoản Quản lý kho để giám sát đội xe, xem lịch biểu hôm nay, in phiếu đơn &amp; quản trị dữ liệu.</p>
+        </div>
+      </div>
+
+      <form id="managerLoginForm" class="login-form">
+        <label class="field-label">
+          <span>Tên đăng nhập (Quản lý kho)</span>
+          <input id="loginUsername" class="form-input" type="text" placeholder="admin" required autocomplete="username" />
+        </label>
+        <label class="field-label">
+          <span>Mật khẩu</span>
+          <input id="loginPassword" class="form-input" type="password" placeholder="••••••" required autocomplete="current-password" />
+        </label>
+
+        <div id="loginErrorBox" class="login-error hidden"></div>
+
+        <div class="login-actions">
+          <button id="btnQuickFillAdmin" class="btn btn-ghost" type="button">⚡ Điền nhanh (admin)</button>
+          <button id="btnLoginSubmit" class="btn btn-brand" type="submit">Đăng nhập Quản lý kho</button>
+        </div>
+      </form>
+
+      <div class="login-hint">
+        <strong>Lưu ý phân vai hệ thống:</strong><br/>
+        • <strong>Web này:</strong> Tài khoản Quản lý kho (<code>admin</code> / <code>123456</code>).<br/>
+        • <strong>App Flutter điện thoại:</strong> Đăng nhập 4 Tài xế (<code>driver1</code>..<code>driver4</code>) xem đơn &amp; bản đồ, hoặc <code>admin</code> để quét OCR đẩy đơn realtime lên Web.
+      </div>
+    </div>
+  </div>
+
   <!-- TOPBAR GỌN NHẸ -->
   <header class="topbar">
     <div class="topbar-left">
       <div class="brand-badge">☕</div>
       <div>
-        <h1 class="topbar-title">CaféFleet Live • Giao Nguyên Liệu Cà Phê</h1>
-        <p class="topbar-subtitle">3 Chi nhánh (Quận 9 • Quận 1 • Quận 12) • 4 Xe dùng chung 1 Bản đồ Realtime</p>
+        <h1 class="topbar-title">CaféFleet • Cổng Quản Lý Kho</h1>
+        <p class="topbar-subtitle">3 Chi nhánh (Q.9 • Q.1 • Q.12) • Đồng bộ Realtime với App Tài xế &amp; Quét OCR</p>
       </div>
     </div>
+
+    <nav class="portal-nav" role="tablist">
+      <button class="portal-nav-btn active" data-view="map" type="button">🗺️ Bản đồ Giám sát</button>
+      <button class="portal-nav-btn" data-view="schedule" type="button">📅 Lịch biểu hôm nay</button>
+      <button class="portal-nav-btn" data-view="crud" type="button">⚙️ Quản lý (Thêm/Sửa/Xóa)</button>
+    </nav>
 
     <div class="topbar-right">
       <div id="signalrPill" class="conn-pill conn-connecting">
@@ -29,30 +76,30 @@
         <span id="signalrText">Đang nối SignalR...</span>
       </div>
 
-      <button id="btnUseMyLocation" class="btn btn-ghost" type="button" title="Tự động lấy GPS hiện tại làm địa điểm Kho">
-        📍 Lấy vị trí hiện tại
+      <button id="btnUseMyLocation" class="btn btn-ghost btn-sm" type="button" title="Tự động lấy GPS hiện tại làm địa điểm Kho">
+        📍 Vị trí Kho
       </button>
 
-      <button id="btnPickDepotOnMap" class="btn btn-ghost" type="button" title="Click trực tiếp lên bản đồ để đặt vị trí Kho thủ công">
-        📌 Chọn Kho trên Map
+      <button id="btnResetAllFleet" class="btn btn-ghost btn-sm" type="button" title="Đưa toàn bộ 4 xe về trạng thái dừng chờ tại Kho">
+        ↺ 4 xe về Kho
       </button>
 
-      <button id="btnResetAllFleet" class="btn btn-ghost" type="button" title="Đưa toàn bộ 4 xe về trạng thái dừng chờ tại Kho">
-        ↺ Gom 4 xe về Kho
-      </button>
-
-      <label class="account-label" for="driverSelect">Tài khoản:</label>
-      <select id="driverSelect" class="driver-select">
-        <option value="">Đang tải 4 tài khoản...</option>
+      <select id="driverSelect" class="driver-select" title="Chọn tài xế để xem chi tiết / demo">
+        <option value="">Đang tải 4 tài xế...</option>
       </select>
+
+      <div id="managerUserChip" class="user-chip hidden">
+        <span>👔 <strong id="managerNameText">Quản lý kho</strong></span>
+        <button id="btnManagerLogout" class="btn-link-logout" type="button" title="Đăng xuất">Thoát</button>
+      </div>
     </div>
   </header>
 
   <div id="globalAlert" class="global-alert hidden" role="alert"></div>
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <!-- MAIN 1-SCREEN LAYOUT -->
-  <main class="workspace">
+  <!-- VIEW 1: BẢN ĐỒ GIÁM SÁT (GIỮ NGUYÊN 100% BẢN ĐỒ DEMO ĐANG CHẠY MƯỢT + XEM TUYẾN TẤT CẢ TÀI XẾ) -->
+  <main id="view-map" class="workspace">
     <!-- BÊN TRÁI: BANNER LIVE ETA GỌN + BẢN ĐỒ + THANH DEMO 1 DÒNG -->
     <section class="map-column">
       <!-- Banner ETA kiểu Xanh SM (tối giản, không hiện thông số kỹ thuật thừa) -->
@@ -85,16 +132,8 @@
           <span id="advisoryText">Đường phía trước hơi đông, +4 phút</span>
         </div>
 
-        <!-- Thanh tiến trình hành trình (chỉ hiện khi tài xế đang chạy) -->
+        <!-- Chỉ số trực tiếp gọn (bỏ thanh tiến trình trên Web — thanh tiến trình dành riêng cho thông báo App Android tài xế) -->
         <div id="progressWrap" class="eta-progress-wrap hidden">
-          <div class="eta-route-labels">
-            <span id="originLabel" class="route-end-label">📍 Kho (Vị trí hiện tại)</span>
-            <span id="progressPercentText" class="progress-percent">0%</span>
-            <span id="destLabel" class="route-end-label route-end-right">Chi nhánh đích</span>
-          </div>
-          <div class="progress-track">
-            <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
-          </div>
           <div class="eta-sub-metrics">
             <span>Còn lại: <strong id="subRemainingKm">-- km</strong></span>
             <span>Vận tốc hiện tại: <strong id="subSpeed">-- km/h</strong></span>
@@ -107,49 +146,59 @@
       <div class="map-card">
         <div id="map" class="map-canvas"></div>
 
-        <div class="map-toolbar">
-          <button id="btnPinDestination" class="btn btn-brand btn-sm" type="button" title="Click 1 điểm bất kỳ trên bản đồ để tìm đường ngắn nhất và chạy xe realtime">
-            🎯 Ghim điểm đến &amp; Chạy
-          </button>
-          <button id="btnFitAll" class="btn btn-map" type="button">⌖ Căn giữa</button>
-          <button id="btnFocusMine" class="btn btn-map" type="button">🚚 Xe của tôi</button>
-          <button id="btnToggleMapStyle" class="btn btn-map" type="button">🗺️ Nền: Esri</button>
+        <!-- Khung điều khiển nổi phía trên bên phải (xếp dọc nên không bao giờ đè nhau ở mọi cỡ màn hình) -->
+        <div class="map-top-controls">
+          <div class="map-toolbar">
+            <button id="btnShowAllRoutes" class="btn btn-map active-toggle" type="button" title="Quản lý kho xem đồng thời tuyến đường của tất cả 3–4 xe tải đang chạy">
+              👁️ Tuyến tất cả xe: BẬT
+            </button>
+            <button id="btnTogglePoiLayer" class="btn btn-map" type="button" title="Hiện đầy đủ Bệnh viện, Trường học, Siêu thị, Chợ & Quán cà phê thực tế tại khu vực đang xem (Toàn Việt Nam)">
+              🏥 Địa điểm VN: Tắt
+            </button>
+            <button id="btnPinDestination" class="btn btn-brand btn-sm" type="button" title="Click 1 điểm bất kỳ trên bản đồ để ghim đích & vẽ tuyến đường ngắn nhất (nhấn ESC để hủy, sau đó bấm Chạy thử khi cần)">
+              🎯 Ghim điểm đến
+            </button>
+            <button id="btnFitAll" class="btn btn-map" type="button">⌖ Căn giữa</button>
+            <button id="btnFocusMine" class="btn btn-map" type="button">🚚 Xe đang chọn</button>
+            <button id="btnToggleMapStyle" class="btn btn-map" type="button" title="Đổi giao diện bản đồ: OSM Hiện đại / OSM Chi tiết VN (Full POI) / Tối giản / Sắc nét / Ban đêm / Esri">🎨 OSM Hiện đại</button>
+          </div>
+
+          <!-- THANH ĐIỀU KHIỂN TỐC ĐỘ DEMO NỔI NGAY PHÍA TRÊN TRONG BẢN ĐỒ -->
+          <div id="demoBar" class="map-demo-overlay hidden">
+            <div class="demo-bar-left">
+              <span class="demo-label">🎮</span>
+              <div class="speed-pills" title="Chọn tốc độ mô phỏng: 1x (thời gian thực mặc định), 10x hoặc 20x">
+                <button class="speed-pill active" data-multiplier="1" type="button">1x</button>
+                <button class="speed-pill" data-multiplier="10" type="button">10x</button>
+                <button class="speed-pill" data-multiplier="20" type="button">20x</button>
+              </div>
+              <button id="btnMockToggle" class="btn btn-brand btn-sm" type="button">▶ Chạy thử</button>
+            </div>
+
+            <div class="demo-bar-right">
+              <button id="btnTrafficCarsToggle" class="btn btn-ghost btn-sm active-toggle" type="button" title="Bật/tắt xe con lưu thông & gây ùn tắc trên tuyến đường giả lập">
+                🚗 Xe lưu thông: BẬT
+              </button>
+              <button id="btnJamAhead" class="btn btn-warn-outline btn-sm" type="button">
+                🔥 Kẹt xe phía trước
+              </button>
+              <button id="btnPeakToggle" class="btn btn-ghost btn-sm" type="button">
+                🚦 Giờ cao điểm: Tắt
+              </button>
+              <button id="btnResetTrip" class="btn btn-ghost btn-sm" type="button" title="Đưa xe này về Kho & xóa sạch cache tuyến / điểm ghim trước đó">
+                ↺ Về Kho
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="map-legend">
-          <div class="legend-item"><span class="dot-swatch dot-mine"></span> Xe của bạn</div>
-          <div class="legend-item"><span class="dot-swatch dot-other"></span> 3 xe đồng nghiệp (không vẽ tuyến)</div>
+          <div class="legend-item"><span class="dot-swatch dot-mine"></span> Xe đang chọn</div>
+          <div class="legend-item"><span class="dot-swatch dot-other-active"></span> 3 xe khác (kèm tuyến riêng)</div>
+          <div class="legend-item"><span class="dot-swatch dot-car"></span> Xe con lưu thông / ùn tắc</div>
           <div class="legend-item"><span class="line-swatch line-green"></span> Thông thoáng</div>
           <div class="legend-item"><span class="line-swatch line-orange"></span> Hơi đông</div>
           <div class="legend-item"><span class="line-swatch line-red"></span> Kẹt nặng</div>
-        </div>
-      </div>
-
-      <!-- THANH ĐIỀU KHIỂN DEMO SIÊU GỌN 1 DÒNG (dành cho xe của tài khoản đang chọn khi đang chạy) -->
-      <div id="demoBar" class="demo-bar hidden">
-        <div class="demo-bar-left">
-          <span class="demo-label">🎮 Demo xe chạy:</span>
-          <div class="speed-pills" title="Chọn tốc độ mô phỏng: 1x (thời gian thực), 10x hoặc 20x">
-            <button class="speed-pill" data-multiplier="1" type="button">1x</button>
-            <button class="speed-pill" data-multiplier="10" type="button">10x</button>
-            <button class="speed-pill active" data-multiplier="20" type="button">20x</button>
-          </div>
-          <button id="btnMockToggle" class="btn btn-brand btn-sm" type="button">▶ Chạy thử</button>
-        </div>
-
-        <div class="demo-bar-right">
-          <button id="btnJamAhead" class="btn btn-warn-outline btn-sm" type="button">
-            🔥 Kẹt xe phía trước
-          </button>
-          <button id="btnPeakToggle" class="btn btn-ghost btn-sm" type="button">
-            🚦 Giờ cao điểm: Tắt
-          </button>
-          <button id="btnOffRoute" class="btn btn-danger-outline btn-sm" type="button">
-            🔀 Lệch tuyến &gt;50m
-          </button>
-          <button id="btnResetTrip" class="btn btn-ghost btn-sm" type="button" title="Đưa xe này về lại trạng thái chờ tại Kho">
-            ↺ Về Kho
-          </button>
         </div>
       </div>
     </section>
@@ -213,12 +262,283 @@
     </aside>
   </main>
 
+  <!-- ================= VIEW 2: LỊCH BIỂU NGÀY HÔM ĐÓ (REALTIME OCR + TRẠNG THÁI TÀI XẾ + IN ĐƠN) ================= -->
+  <section id="view-schedule" class="portal-section hidden">
+    <div class="section-toolbar">
+      <div>
+        <h2 class="section-title">📅 Lịch biểu giao nguyên liệu trong ngày</h2>
+        <p class="section-sub">Tự động cập nhật realtime qua SignalR khi Quản lý kho quét OCR trên điện thoại hoặc khi tài xế giao hàng.</p>
+      </div>
+      <div class="section-toolbar-right">
+        <label class="field-inline">
+          <span>Chọn ngày:</span>
+          <input id="scheduleDateInput" class="form-input inline-input" type="date" />
+        </label>
+        <button id="btnReloadSchedule" class="btn btn-ghost btn-sm" type="button">↻ Làm mới</button>
+      </div>
+    </div>
+
+    <!-- KPI ngày hôm đó -->
+    <div class="summary-strip">
+      <div class="summary-card">
+        <span class="summary-label">Tổng đơn trong ngày</span>
+        <strong id="schTotalOrders" class="summary-val">0</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Chờ xuất phát</span>
+        <strong id="schWaitingOrders" class="summary-val val-orange">0</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Đang giao hàng</span>
+        <strong id="schInTransitOrders" class="summary-val val-blue">0</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Đã giao xong</span>
+        <strong id="schDeliveredOrders" class="summary-val val-green">0</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label">Tài xế đang chạy</span>
+        <strong id="schActiveDrivers" class="summary-val val-teal">0</strong>
+      </div>
+    </div>
+
+    <!-- Khối mô phỏng Quét OCR từ điện thoại đẩy thẳng vào lịch biểu ngày hôm nay -->
+    <div class="panel-card ocr-test-card">
+      <div class="panel-header">
+        <h2>📷 Giả lập Quét OCR / QR từ điện thoại Quản lý kho → tự lưu PostgreSQL theo đúng ngày giờ thực</h2>
+        <span class="mini-tag tag-teal">POST /api/warehouse/ocr-scan-push</span>
+      </div>
+      <div class="ocr-row">
+        <input
+          id="ocrRawTextInput"
+          class="form-input ocr-input"
+          type="text"
+          placeholder="Nhập thử văn bản nhãn giấy OCR (VD: Tài xế Hùng - Quận 9 - 30kg hạt Arabica, 10 thùng sữa tươi)"
+        />
+        <button id="btnSubmitOcrTest" class="btn btn-brand" type="button">📷 Xác nhận quét OCR</button>
+      </div>
+      <div id="ocrResultBanner" class="ocr-result hidden"></div>
+    </div>
+
+    <!-- Trạng thái 4 tài xế trong ngày -->
+    <div class="panel-card">
+      <div class="panel-header">
+        <h2>🚚 Trạng thái các tài xế trong ngày</h2>
+      </div>
+      <div id="scheduleDriversGrid" class="schedule-drivers-grid">
+        <div class="empty-box">Đang tải trạng thái tài xế...</div>
+      </div>
+    </div>
+
+    <!-- Bảng chi tiết đơn hàng trong ngày + Nút In Chi Tiết Đơn -->
+    <div class="panel-card">
+      <div class="panel-header">
+        <h2>📋 Danh sách đơn hàng trong ngày (<span id="schOrdersTableCount">0</span>)</h2>
+        <span class="mini-tag">Sắp xếp mới nhất trước</span>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Giờ quét / tạo</th>
+              <th>Mã đơn</th>
+              <th>Chi nhánh</th>
+              <th>Tài xế &amp; Xe</th>
+              <th>Nguyên liệu &amp; Khối lượng</th>
+              <th>Trạng thái</th>
+              <th>Dự kiến / Giao xong</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="scheduleOrdersBody">
+            <tr><td colspan="8" class="empty-cell">Chưa có đơn hàng trong ngày này.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= VIEW 3: QUẢN LÝ KHO (CRUD THÊM / SỬA / XÓA) ================= -->
+  <section id="view-crud" class="portal-section hidden">
+    <div class="section-toolbar">
+      <div>
+        <h2 class="section-title">⚙️ Quản lý Kho (Thêm / Sửa / Xóa dữ liệu PostgreSQL)</h2>
+        <p class="section-sub">Quản lý danh sách Tài xế, Xe tải và Đơn hàng nguyên liệu cà phê — đồng bộ tức thời với App Flutter.</p>
+      </div>
+      <div class="crud-subtabs">
+        <button class="crud-tab-btn active" data-crud="drivers" type="button">👤 Tài xế</button>
+        <button class="crud-tab-btn" data-crud="vehicles" type="button">🚚 Xe tải</button>
+        <button class="crud-tab-btn" data-crud="orders" type="button">📦 Đơn hàng</button>
+      </div>
+    </div>
+
+    <!-- CRUD TÀI XẾ -->
+    <div id="crud-drivers" class="crud-pane active">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2 id="driverFormTitle">➕ Thêm tài xế mới</h2>
+          <button id="btnDriverFormReset" class="btn btn-ghost btn-sm hidden" type="button">Hủy sửa</button>
+        </div>
+        <form id="driverCrudForm" class="crud-form-grid">
+          <input id="drvId" type="hidden" />
+          <input id="drvFullName" class="form-input" placeholder="Họ tên tài xế *" required />
+          <input id="drvPhone" class="form-input" placeholder="Số điện thoại *" required />
+          <input id="drvLicenseNumber" class="form-input" placeholder="Số GPLX *" required />
+          <select id="drvLicenseClass" class="form-select">
+            <option value="B2">Bằng B2</option>
+            <option value="C" selected>Bằng C</option>
+            <option value="FC">Bằng FC</option>
+          </select>
+          <input id="drvLicenseExpiry" class="form-input" type="date" required />
+          <select id="drvStatus" class="form-select">
+            <option value="Available">Available (Sẵn sàng)</option>
+            <option value="OnTrip">OnTrip (Đang chạy)</option>
+            <option value="OffDuty">OffDuty (Nghỉ ca)</option>
+          </select>
+          <button class="btn btn-brand" type="submit">💾 Lưu tài xế</button>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Họ tên</th>
+                <th>SĐT</th>
+                <th>GPLX</th>
+                <th>Hạng</th>
+                <th>Hạn bằng</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="crudDriversBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- CRUD XE TẢI -->
+    <div id="crud-vehicles" class="crud-pane">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2 id="vehicleFormTitle">➕ Thêm xe tải mới</h2>
+          <button id="btnVehicleFormReset" class="btn btn-ghost btn-sm hidden" type="button">Hủy sửa</button>
+        </div>
+        <form id="vehicleCrudForm" class="crud-form-grid">
+          <input id="vehId" type="hidden" />
+          <input id="vehPlate" class="form-input" placeholder="Biển số (VD: 51C-888.99) *" required />
+          <input id="vehType" class="form-input" placeholder="Loại xe *" required />
+          <input id="vehPayload" class="form-input" type="number" step="0.1" placeholder="Tải trọng (tấn) *" value="1.5" required />
+          <input id="vehFuelNorm" class="form-input" type="number" step="0.5" placeholder="Định mức L/100km *" value="10.5" required />
+          <select id="vehFuelType" class="form-select">
+            <option value="Diesel">Diesel</option>
+            <option value="Gasoline">Gasoline</option>
+          </select>
+          <select id="vehStatus" class="form-select">
+            <option value="Available">Available (Sẵn sàng)</option>
+            <option value="InTransit">InTransit (Đang giao)</option>
+            <option value="Maintenance">Maintenance (Bảo trì)</option>
+          </select>
+          <button class="btn btn-brand" type="submit">💾 Lưu xe tải</button>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Biển số</th>
+                <th>Loại xe</th>
+                <th>Tải trọng</th>
+                <th>Nhiên liệu</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="crudVehiclesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- CRUD ĐƠN HÀNG -->
+    <div id="crud-orders" class="crud-pane">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2 id="orderFormTitle">➕ Tạo đơn nguyên liệu mới (gắn cho tài xế)</h2>
+          <button id="btnOrderFormReset" class="btn btn-ghost btn-sm hidden" type="button">Hủy sửa</button>
+        </div>
+        <form id="orderCrudForm" class="crud-form-grid">
+          <input id="ordId" type="hidden" />
+          <select id="ordDriverSelect" class="form-select"></select>
+          <select id="ordBranchSelect" class="form-select">
+            <option value="Q9">Chi nhánh Quận 9</option>
+            <option value="Q1">Chi nhánh Quận 1</option>
+            <option value="Q12">Chi nhánh Quận 12</option>
+          </select>
+          <input id="ordCustomerName" class="form-input" placeholder="Tên chi nhánh nhận (bỏ trống tự điền)" />
+          <input id="ordAddress" class="form-input" placeholder="Địa chỉ giao (bỏ trống lấy theo chi nhánh)" />
+          <input id="ordCargo" class="form-input" placeholder="Nguyên liệu cà phê *" required />
+          <input id="ordWeight" class="form-input" type="number" step="1" value="180" placeholder="Khối lượng (kg) *" required />
+          <select id="ordStatus" class="form-select">
+            <option value="Assigned">Assigned (Chờ xuất phát)</option>
+            <option value="Pending">Pending (Chờ điều phối)</option>
+            <option value="InTransit">InTransit (Đang giao)</option>
+            <option value="Delivered">Delivered (Đã giao)</option>
+          </select>
+          <button class="btn btn-brand" type="submit">💾 Lưu đơn hàng</button>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã đơn</th>
+                <th>Chi nhánh</th>
+                <th>Nguyên liệu</th>
+                <th>Khối lượng</th>
+                <th>Trạng thái</th>
+                <th>Ngày tạo (VN)</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="crudOrdersBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= MODAL IN PHIẾU CHI TIẾT ĐƠN HÀNG ================= -->
+  <div id="printModalOverlay" class="modal-overlay hidden">
+    <div class="print-modal-card">
+      <div class="print-modal-actions no-print">
+        <h3>🖨️ Xem trước Phiếu Xuất Kho &amp; Giao Hàng</h3>
+        <div class="print-btn-group">
+          <button id="btnPrintSlipNow" class="btn btn-brand btn-sm" type="button">🖨️ In ngay / Lưu PDF</button>
+          <button id="btnClosePrintModal" class="btn btn-ghost btn-sm" type="button">✕ Đóng</button>
+        </div>
+      </div>
+      <div id="printSlipContent" class="print-slip"></div>
+    </div>
+  </div>
+
   <script
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
     crossorigin=""
   ></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.20/leaflet-maplibre-gl.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
   <script src="/tracking/tracking.js"></script>
+  <script src="/tracking/warehouse-portal.js"></script>
 </body>
 </html>

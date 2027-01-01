@@ -5,10 +5,10 @@
     // Vị trí Kho mặc định (tự cập nhật bằng Geolocation thật của máy nếu người dùng cho phép)
     depotLat: 10.8018,
     depotLng: 106.7147,
-    depotAddress: "Kho Tổng Nguyên Liệu Cà Phê (Vị trí hiện tại)",
+    depotAddress: "Kho Tổng Nguyên Liệu Cà Phê",
     usingRealGpsDepot: false,
-    pickingDepotMode: false,
     pinningDestinationMode: false,
+    isResetting: false,
 
     fleet: [],
     selectedDriverId: null,
@@ -17,11 +17,11 @@
     isPeakHour: false,
     isJamAheadActive: false,
     congestionZones: [],
-    mapStyle: "esri",
+    mapStyle: "osm_liberty",
 
     // Mock GPS chạy độc lập theo từng chuyến đang chạy (để khi đổi tài khoản sang tài xế khác, xe cũ VẪN tiếp tục chạy trên map!)
     activeSimulators: new Map(), // tripId -> { timer, polyline, idx, subProgress, multiplier, driverId }
-    mockMultiplier: 20
+    mockMultiplier: 1 // Mặc định 1x sát thời gian thực ngay khi vừa bắt đầu chạy
   };
 
   // ================= DOM =================
@@ -29,7 +29,6 @@
     signalrPill: document.getElementById("signalrPill"),
     signalrText: document.getElementById("signalrText"),
     btnUseMyLocation: document.getElementById("btnUseMyLocation"),
-    btnPickDepotOnMap: document.getElementById("btnPickDepotOnMap"),
     btnResetAllFleet: document.getElementById("btnResetAllFleet"),
     driverSelect: document.getElementById("driverSelect"),
     globalAlert: document.getElementById("globalAlert"),
@@ -43,10 +42,6 @@
     advisoryBanner: document.getElementById("advisoryBanner"),
     advisoryText: document.getElementById("advisoryText"),
     progressWrap: document.getElementById("progressWrap"),
-    originLabel: document.getElementById("originLabel"),
-    destLabel: document.getElementById("destLabel"),
-    progressPercentText: document.getElementById("progressPercentText"),
-    progressBarFill: document.getElementById("progressBarFill"),
     subRemainingKm: document.getElementById("subRemainingKm"),
     subSpeed: document.getElementById("subSpeed"),
     subLastTime: document.getElementById("subLastTime"),
@@ -54,13 +49,15 @@
     btnFitAll: document.getElementById("btnFitAll"),
     btnFocusMine: document.getElementById("btnFocusMine"),
     btnToggleMapStyle: document.getElementById("btnToggleMapStyle"),
+    btnTogglePoiLayer: document.getElementById("btnTogglePoiLayer"),
     btnPinDestination: document.getElementById("btnPinDestination"),
+    btnShowAllRoutes: document.getElementById("btnShowAllRoutes"),
 
     demoBar: document.getElementById("demoBar"),
     btnMockToggle: document.getElementById("btnMockToggle"),
+    btnTrafficCarsToggle: document.getElementById("btnTrafficCarsToggle"),
     btnJamAhead: document.getElementById("btnJamAhead"),
     btnPeakToggle: document.getElementById("btnPeakToggle"),
-    btnOffRoute: document.getElementById("btnOffRoute"),
     btnResetTrip: document.getElementById("btnResetTrip"),
 
     depotCoordChip: document.getElementById("depotCoordChip"),
@@ -74,30 +71,745 @@
     btnPushOrder: document.getElementById("btnPushOrder")
   };
 
-  // ================= LEAFLET MAP (Esri World Street Map + OSM - Miễn phí 100%, 0 API Key) =================
-  const map = L.map("map", { zoomControl: true }).setView([state.depotLat, state.depotLng], 12);
+  // ================= LEAFLET MAP + OPENFREEMAP VECTOR OSM (MIỄN PHÍ 100%, 0 API KEY, CHUẨN HIỆN ĐẠI) =================
+  const mapCardEl = document.querySelector(".map-card");
+  const MAP_STYLE_STORAGE_KEY = "cafefleet_map_style_v1";
+
+  const map = L.map("map", {
+    zoomControl: true,
+    preferCanvas: true
+  }).setView([state.depotLat, state.depotLng], 12);
 
   const esriStreetLayer = L.tileLayer(
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
     {
       maxZoom: 19,
+      keepBuffer: 4,
+      updateWhenIdle: false,
       attribution: "Tiles &copy; Esri &mdash; OpenStreetMap"
     }
   );
 
-  const osmLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  const osmRasterLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
+    keepBuffer: 4,
+    updateWhenIdle: false,
     attribution: "&copy; OpenStreetMap contributors"
   });
 
-  esriStreetLayer.addTo(map);
+  // Các giao diện OpenStreetMap Vector hiện đại từ OpenFreeMap + OSM Chi tiết VN (Full POI)
+  const MAP_STYLES = [
+    {
+      id: "osm_liberty",
+      label: "🎨 OSM Hiện đại",
+      type: "vector",
+      url: "https://tiles.openfreemap.org/styles/liberty",
+      dark: false,
+      enhancedOsm: false
+    },
+    {
+      id: "osm_full_poi",
+      label: "🇻🇳 OSM Chi tiết VN",
+      type: "raster",
+      layer: osmRasterLayer,
+      dark: false,
+      enhancedOsm: true
+    },
+    {
+      id: "osm_positron",
+      label: "✨ OSM Tối giản",
+      type: "vector",
+      url: "https://tiles.openfreemap.org/styles/positron",
+      dark: false,
+      enhancedOsm: false
+    },
+    {
+      id: "osm_bright",
+      label: "☀️ OSM Sắc nét",
+      type: "vector",
+      url: "https://tiles.openfreemap.org/styles/bright",
+      dark: false,
+      enhancedOsm: false
+    },
+    {
+      id: "osm_dark",
+      label: "🌙 OSM Ban đêm",
+      type: "vector",
+      url: "https://tiles.openfreemap.org/styles/dark",
+      dark: true,
+      enhancedOsm: false
+    },
+    {
+      id: "esri",
+      label: "🗺️ Esri Đường phố",
+      type: "raster",
+      layer: esriStreetLayer,
+      dark: false,
+      enhancedOsm: false
+    }
+  ];
+
+  // Tăng mật độ hiển thị Siêu thị, Bệnh viện, Trường học & ưu tiên tên tiếng Việt ngay trên nền Vector OSM
+  function enhanceVectorPoiVisibility(glMap) {
+    try {
+      const style = glMap.getStyle();
+      if (!style?.layers) return;
+
+      for (const layer of style.layers) {
+        const srcLayer = layer["source-layer"] || "";
+        const idLower = (layer.id || "").toLowerCase();
+
+        // 1. Hạ minzoom của các lớp POI (bệnh viện, trường học, siêu thị, điểm công cộng) để hiện sớm & đầy đủ hơn
+        if (srcLayer === "poi" || idLower.includes("poi")) {
+          const curMin = typeof layer.minzoom === "number" ? layer.minzoom : 14;
+          const boostedMin = Math.max(11.5, Math.min(curMin, 12.8));
+          try {
+            glMap.setLayerZoomRange(layer.id, boostedMin, 24);
+          } catch {
+            // ignore unsupported zoom range
+          }
+          if (layer.type === "symbol") {
+            try {
+              glMap.setLayoutProperty(layer.id, "text-padding", 1);
+              glMap.setLayoutProperty(layer.id, "icon-padding", 1);
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        // 2. Ưu tiên hiển thị tên tiếng Việt (name:vi) cho đường, quận/huyện và địa điểm tại Việt Nam
+        if (
+          layer.type === "symbol" &&
+          (srcLayer === "poi" || srcLayer === "place" || srcLayer === "transportation_name")
+        ) {
+          const textField = layer.layout?.["text-field"];
+          if (textField && JSON.stringify(textField).includes("name")) {
+            try {
+              glMap.setLayoutProperty(layer.id, "text-field", [
+                "coalesce",
+                ["get", "name:vi"],
+                ["get", "name"],
+                ["get", "name:latin"]
+              ]);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Enhance vector POI warning:", err);
+    }
+  }
+
+  let activeBaseLayer = null;
+
+  function canUseMapLibreVector() {
+    try {
+      if (typeof L.maplibreGL !== "function" || typeof maplibregl === "undefined") return false;
+      const canvas = document.createElement("canvas");
+      return !!(canvas.getContext("webgl2") || canvas.getContext("webgl"));
+    } catch {
+      return false;
+    }
+  }
+
+  function applyMapStyle(styleId, { save = true, silent = false } = {}) {
+    let target = MAP_STYLES.find((s) => s.id === styleId) || MAP_STYLES[0];
+
+    if (target.type === "vector" && !canUseMapLibreVector()) {
+      target = MAP_STYLES.find((s) => s.id === "esri");
+    }
+
+    if (activeBaseLayer) {
+      try {
+        map.removeLayer(activeBaseLayer);
+      } catch {
+        // ignore cleanup errors
+      }
+      activeBaseLayer = null;
+    }
+
+    if (target.type === "vector") {
+      try {
+        const glLayer = L.maplibreGL({
+          style: target.url,
+          pane: "tilePane",
+          attribution: "&copy; OpenFreeMap &copy; OpenStreetMap contributors"
+        });
+        glLayer.addTo(map);
+        activeBaseLayer = glLayer;
+
+        // Dự phòng tự động chuyển sang Esri nếu máy không tải được Vector tiles
+        const glMap = glLayer.getMaplibreMap?.();
+        if (glMap) {
+          glMap.once("style.load", () => enhanceVectorPoiVisibility(glMap));
+          if (glMap.isStyleLoaded?.()) {
+            enhanceVectorPoiVisibility(glMap);
+          }
+
+          let vecErrCount = 0;
+          glMap.on("error", () => {
+            vecErrCount += 1;
+            if (vecErrCount >= 4 && state.mapStyle === target.id) {
+              applyMapStyle("esri", { save: false, silent: true });
+              showToast("🗺️ Đã chuyển sang nền Esri do OpenFreeMap phản hồi chậm.", "warn");
+            }
+          });
+        }
+      } catch {
+        target = MAP_STYLES.find((s) => s.id === "esri");
+        esriStreetLayer.addTo(map);
+        activeBaseLayer = esriStreetLayer;
+      }
+    } else {
+      target.layer.addTo(map);
+      activeBaseLayer = target.layer;
+    }
+
+    state.mapStyle = target.id;
+    if (el.btnToggleMapStyle) {
+      el.btnToggleMapStyle.textContent = target.label;
+    }
+    if (mapCardEl) {
+      mapCardEl.classList.toggle("map-dark-mode", !!target.dark);
+      mapCardEl.classList.toggle("map-osm-enhanced", !!target.enhancedOsm);
+    }
+
+    // Vẽ lại tuyến đường để viền casing (trắng/tối) hợp tông với nền sáng hoặc tối
+    if (state.myRoute) {
+      renderMyRouteAndStops();
+    }
+    if (showAllDriverRoutes) {
+      renderAllActiveDriverRoutesOverlay();
+    }
+
+    if (save) {
+      try {
+        localStorage.setItem(MAP_STYLE_STORAGE_KEY, target.id);
+      } catch {
+        // ignore
+      }
+    }
+    if (!silent) {
+      showToast(`Đã đổi giao diện bản đồ sang ${target.label}`, "info");
+    }
+  }
+
+  // Tự động chuyển sang OSM Raster nếu mạng chặn tile Esri
+  let esriErrorCount = 0;
+  esriStreetLayer.on("tileerror", () => {
+    esriErrorCount += 1;
+    if (esriErrorCount >= 6 && state.mapStyle === "esri") {
+      esriErrorCount = 0;
+      map.removeLayer(esriStreetLayer);
+      osmRasterLayer.addTo(map);
+      activeBaseLayer = osmRasterLayer;
+      state.mapStyle = "osm_raster";
+      el.btnToggleMapStyle.textContent = "🗺️ OSM Gốc";
+      showToast("🗺️ Esri chậm phản hồi — đã tự chuyển sang OpenStreetMap!", "warn");
+    }
+  });
+
+  // Khởi tạo giao diện bản đồ đẹp mặc định (OpenFreeMap OSM Hiện đại) hoặc style đã lưu
+  (() => {
+    let savedStyle = "osm_liberty";
+    try {
+      const s = localStorage.getItem(MAP_STYLE_STORAGE_KEY);
+      if (s && MAP_STYLES.some((x) => x.id === s)) savedStyle = s;
+    } catch {
+      // ignore
+    }
+    applyMapStyle(savedStyle, { save: false, silent: true });
+  })();
 
   const depotLayer = L.layerGroup().addTo(map);
+  const vietnamPoiLayer = L.layerGroup().addTo(map);
+  const allOtherRoutesLayer = L.layerGroup().addTo(map);
   const myRouteLayer = L.layerGroup().addTo(map);
   const myStopsLayer = L.layerGroup().addTo(map);
   const jamZoneLayer = L.layerGroup().addTo(map);
+  const ambientTrafficLayer = L.layerGroup().addTo(map);
+  // Trên Web Quản lý kho: MẶC ĐỊNH BẬT xem đồng thời tuyến đường của cả 3–4 xe tải đang chạy!
+  let showAllDriverRoutes = true;
+  let showTrafficCars = true;
+  let showVietnamPois = false;
+  let poiFetchTimer = null;
+  let poiAbortCtrl = null;
+  const poiBboxCache = new Map(); // bboxKey -> array of POIs
   const fleetMarkers = new Map(); // driverId -> L.Marker
   const markerAnimations = new Map(); // driverId -> requestAnimationFrame id
+
+  // ================= ĐỘNG CƠ GIẢ LẬP XE CON LƯU THÔNG & ÙN TẮC TRÊN ĐƯỜNG =================
+  const trafficCarsByTrip = new Map(); // tripId -> Array<TrafficCar>
+  let trafficAnimTimer = null;
+  const CAR_ICONS = ["🚗", "🚕", "🚙"];
+
+  function buildPolylineMetrics(polyline) {
+    const cum = [0];
+    for (let i = 0; i < polyline.length - 1; i++) {
+      const d = haversineMeters(polyline[i].lat, polyline[i].lng, polyline[i + 1].lat, polyline[i + 1].lng);
+      cum.push(cum[i] + Math.max(0.5, d));
+    }
+    return { cum, total: cum[cum.length - 1] };
+  }
+
+  function samplePointAtDistance(polyline, cum, targetDistM, laneOffsetMeters = 0) {
+    const total = cum[cum.length - 1];
+    const clamped = Math.max(0, Math.min(total, targetDistM));
+    let lo = 0;
+    let hi = cum.length - 2;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid + 1] < clamped) lo = mid + 1;
+      else hi = mid;
+    }
+    const segLen = Math.max(0.5, cum[lo + 1] - cum[lo]);
+    const t = Math.max(0, Math.min(1, (clamped - cum[lo]) / segLen));
+    const a = polyline[lo];
+    const b = polyline[lo + 1];
+    let lat = a.lat + (b.lat - a.lat) * t;
+    let lng = a.lng + (b.lng - a.lng) * t;
+
+    // Lệch làn nhỏ (~5m) cho xe đi ngược chiều nhìn thật và không đè lên icon xe tải
+    if (laneOffsetMeters !== 0) {
+      const dLat = b.lat - a.lat;
+      const dLng = b.lng - a.lng;
+      const norm = Math.hypot(dLat, dLng) || 1;
+      const perpLat = -dLng / norm;
+      const perpLng = dLat / norm;
+      lat += perpLat * (laneOffsetMeters / 111132);
+      lng += perpLng * (laneOffsetMeters / (111320 * Math.cos((lat * Math.PI) / 180)));
+    }
+
+    return { lat, lng, isMajorRoad: !!(a.isMajorRoad || b.isMajorRoad) };
+  }
+
+  function clearTrafficCarsForTrip(tripId) {
+    const cars = trafficCarsByTrip.get(tripId);
+    if (!cars) return;
+    cars.forEach((c) => {
+      if (c.marker) ambientTrafficLayer.removeLayer(c.marker);
+    });
+    trafficCarsByTrip.delete(tripId);
+    if (trafficCarsByTrip.size === 0 && trafficAnimTimer) {
+      clearInterval(trafficAnimTimer);
+      trafficAnimTimer = null;
+    }
+  }
+
+  function clearAllTrafficCars() {
+    for (const tripId of Array.from(trafficCarsByTrip.keys())) {
+      clearTrafficCarsForTrip(tripId);
+    }
+    ambientTrafficLayer.clearLayers();
+  }
+
+  function syncTrafficCarsForTrip(tripId, polyline) {
+    clearTrafficCarsForTrip(tripId);
+    if (!showTrafficCars || !Array.isArray(polyline) || polyline.length < 2) return;
+
+    const metrics = buildPolylineMetrics(polyline);
+    if (metrics.total < 120) return;
+
+    const cars = [];
+    const normalCount = Math.max(5, Math.min(12, Math.round(metrics.total / 480)));
+
+    // 1. Xe con lưu thông bình thường dọc tuyến (cả cùng chiều phía trước và ngược chiều)
+    for (let i = 0; i < normalCount; i++) {
+      const ratio = (i + 0.65) / (normalCount + 0.5);
+      const dir = i % 3 === 0 ? -1 : 1; // ~67% cùng chiều, ~33% ngược chiều
+      const emoji = CAR_ICONS[i % CAR_ICONS.length];
+      const baseSpeedKmh = 23 + ((i * 5) % 14); // 23 - 36 km/h
+      // Thỉnh thoảng 1-2 xe phía trước chạy hơi chậm (13-16 km/h) tạo cảm giác đông xe tự nhiên theo giai đoạn
+      const naturalSlow = dir === 1 && i === Math.floor(normalCount / 2);
+
+      const car = {
+        tripId,
+        polyline,
+        cum: metrics.cum,
+        totalLenM: metrics.total,
+        distM: metrics.total * ratio,
+        dir,
+        emoji,
+        baseSpeedKmh: naturalSlow ? 14 : baseSpeedKmh,
+        currentSpeedKmh: naturalSlow ? 14 : baseSpeedKmh,
+        isJamCar: false,
+        visualState: naturalSlow ? "slow" : "flowing",
+        marker: null
+      };
+
+      const pos = samplePointAtDistance(polyline, metrics.cum, car.distM, dir < 0 ? 6 : 0);
+      car.marker = createTrafficCarMarker(pos.lat, pos.lng, car);
+      cars.push(car);
+    }
+
+    // 2. Nếu có vùng kẹt xe đang BẬT (VD: DEMO_AHEAD) -> tạo ngay cụm 5 xe con nối đuôi kẹt cứng tại đúng vùng đó!
+    const activeZones = state.congestionZones.filter((z) => z.isActive);
+    if (activeZones.length > 0) {
+      const sampleStep = Math.max(60, metrics.total / 60);
+      let jamAnchorDist = null;
+      for (let d = sampleStep; d < metrics.total - sampleStep; d += sampleStep) {
+        const pt = samplePointAtDistance(polyline, metrics.cum, d, 0);
+        if (activeZones.some((z) => haversineMeters(pt.lat, pt.lng, z.latitude, z.longitude) <= (z.radiusMeters || 600))) {
+          jamAnchorDist = d;
+          break;
+        }
+      }
+
+      if (jamAnchorDist !== null) {
+        for (let k = 0; k < 5; k++) {
+          const jamDist = Math.min(metrics.total - 40, jamAnchorDist + k * 42);
+          const car = {
+            tripId,
+            polyline,
+            cum: metrics.cum,
+            totalLenM: metrics.total,
+            distM: jamDist,
+            dir: 1,
+            emoji: CAR_ICONS[(k + 1) % CAR_ICONS.length],
+            baseSpeedKmh: 7.0,
+            currentSpeedKmh: 6.5,
+            isJamCar: true,
+            visualState: "jammed",
+            marker: null
+          };
+          const pos = samplePointAtDistance(polyline, metrics.cum, car.distM, (k % 2 === 0 ? -2.5 : 2.5));
+          car.marker = createTrafficCarMarker(pos.lat, pos.lng, car);
+          cars.push(car);
+        }
+      }
+    }
+
+    trafficCarsByTrip.set(tripId, cars);
+    ensureTrafficAnimationLoop();
+  }
+
+  function createTrafficCarMarker(lat, lng, car) {
+    const cls = car.visualState === "jammed" ? "jammed" : car.visualState === "slow" ? "slow" : "";
+    const icon = L.divIcon({
+      className: "",
+      html: `<div class="traffic-car-marker ${cls}">${car.emoji}</div>`,
+      iconSize: [24, 24],
+      iconAnchor: [12, 12]
+    });
+    const m = L.marker([lat, lng], { icon, zIndexOffset: 240 })
+      .bindTooltip(
+        car.isJamCar
+          ? "🚗 Xe con đang kẹt cứng phía trước (~6–8 km/h)"
+          : car.dir > 0
+          ? "🚗 Xe con đang lưu thông cùng chiều"
+          : "🚕 Xe con lưu thông ngược chiều",
+        { direction: "top" }
+      )
+      .addTo(ambientTrafficLayer);
+    m._visualState = car.visualState;
+    return m;
+  }
+
+  function ensureTrafficAnimationLoop() {
+    if (trafficAnimTimer || !showTrafficCars) return;
+    trafficAnimTimer = setInterval(tickTrafficCars, 180);
+  }
+
+  function tickTrafficCars() {
+    if (!showTrafficCars) return;
+    const activeZones = state.congestionZones.filter((z) => z.isActive);
+    const dtSec = 0.18 * Math.min(state.mockMultiplier, 12); // Giữ xe con lướt mượt dễ nhìn dù ở 20x
+
+    for (const [, cars] of trafficCarsByTrip.entries()) {
+      for (const car of cars) {
+        const curPos = samplePointAtDistance(car.polyline, car.cum, car.distM, car.dir < 0 ? 6 : 0);
+
+        let inJam = false;
+        let jamLimit = 99;
+        for (const z of activeZones) {
+          if (haversineMeters(curPos.lat, curPos.lng, z.latitude, z.longitude) <= (z.radiusMeters || 600)) {
+            inJam = true;
+            jamLimit = Math.min(jamLimit, z.congestionSpeedKmh || 7.5);
+          }
+        }
+
+        let targetSpeed;
+        let nextVisual = "flowing";
+        if (inJam || car.isJamCar) {
+          targetSpeed = Math.min(jamLimit, 7.5);
+          nextVisual = "jammed";
+        } else if (state.isPeakHour && curPos.isMajorRoad) {
+          targetSpeed = Math.min(car.baseSpeedKmh, 15.5);
+          nextVisual = "slow";
+        } else {
+          targetSpeed = car.baseSpeedKmh;
+          nextVisual = targetSpeed <= 16 ? "slow" : "flowing";
+        }
+
+        car.currentSpeedKmh = car.currentSpeedKmh * 0.7 + targetSpeed * 0.3;
+        const moveM = ((car.currentSpeedKmh * 1000) / 3600) * dtSec;
+        car.distM += car.dir * moveM;
+
+        // Vòng lặp mượt khi xe con đi hết tuyến
+        if (car.distM >= car.totalLenM - 20) {
+          car.distM = 30;
+        } else if (car.distM <= 20) {
+          car.distM = car.totalLenM - 30;
+        }
+
+        const nextPos = samplePointAtDistance(car.polyline, car.cum, car.distM, car.dir < 0 ? 6 : 0);
+        if (car.marker) {
+          car.marker.setLatLng([nextPos.lat, nextPos.lng]);
+          if (car.marker._visualState !== nextVisual) {
+            car.marker._visualState = nextVisual;
+            const elNode = car.marker.getElement()?.querySelector(".traffic-car-marker");
+            if (elNode) {
+              elNode.classList.toggle("jammed", nextVisual === "jammed");
+              elNode.classList.toggle("slow", nextVisual === "slow");
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Kiểm tra xem ngay trước đầu xe tải (10m..140m cùng chiều) có xe con đang chạy chậm/ùn tắc hay không
+  function getSlowestCarAheadKmh(tripId, truckDistM) {
+    if (!showTrafficCars) return null;
+    const cars = trafficCarsByTrip.get(tripId);
+    if (!cars || cars.length === 0) return null;
+
+    let slowest = null;
+    for (const car of cars) {
+      if (car.dir !== 1) continue;
+      const gap = car.distM - truckDistM;
+      if (gap >= 8 && gap <= 140 && car.currentSpeedKmh <= 18) {
+        if (slowest === null || car.currentSpeedKmh < slowest) {
+          slowest = car.currentSpeedKmh;
+        }
+      }
+    }
+    return slowest;
+  }
+
+  // ================= LỚP ĐỊA ĐIỂM THỰC TẾ TOÀN VIỆT NAM (OVERPASS OSM: BỆNH VIỆN, TRƯỜNG HỌC, SIÊU THỊ, CÀ PHÊ) =================
+  function classifyOsmPoi(tags = {}) {
+    if (tags.amenity === "hospital" || tags.amenity === "clinic" || tags.healthcare === "hospital") {
+      return { kind: "hospital", icon: "🏥", label: "Bệnh viện / Y tế", cls: "poi-hospital" };
+    }
+    if (tags.amenity === "university" || tags.amenity === "college" || tags.amenity === "school") {
+      return { kind: "school", icon: "🏫", label: "Trường học / Đại học", cls: "poi-school" };
+    }
+    if (
+      tags.shop === "supermarket" ||
+      tags.shop === "mall" ||
+      tags.shop === "department_store" ||
+      tags.amenity === "marketplace"
+    ) {
+      return { kind: "market", icon: "🛒", label: "Siêu thị / TTTM / Chợ", cls: "poi-market" };
+    }
+    if (tags.amenity === "cafe") {
+      return { kind: "cafe", icon: "☕", label: "Quán Cà phê", cls: "poi-cafe" };
+    }
+    return null;
+  }
+
+  async function fetchAndRenderVietnamPois({ showLoadingToast = false } = {}) {
+    if (!showVietnamPois) {
+      vietnamPoiLayer.clearLayers();
+      return;
+    }
+
+    const zoom = map.getZoom();
+    if (zoom < 13) {
+      vietnamPoiLayer.clearLayers();
+      if (showLoadingToast) {
+        showToast("🔍 Hãy phóng to bản đồ (zoom gần hơn 1 chút) để hiện đầy đủ Bệnh viện, Trường học, Siêu thị!", "warn");
+      }
+      return;
+    }
+
+    const bounds = map.getBounds();
+    const s = bounds.getSouth().toFixed(3);
+    const w = bounds.getWest().toFixed(3);
+    const n = bounds.getNorth().toFixed(3);
+    const e = bounds.getEast().toFixed(3);
+    const cacheKey = `${s},${w},${n},${e}`;
+
+    if (poiBboxCache.has(cacheKey)) {
+      renderVietnamPoiMarkers(poiBboxCache.get(cacheKey));
+      return;
+    }
+
+    if (poiAbortCtrl) poiAbortCtrl.abort();
+    poiAbortCtrl = new AbortController();
+
+    if (el.btnTogglePoiLayer) {
+      el.btnTogglePoiLayer.textContent = "⏳ Đang tải địa điểm...";
+    }
+
+    const query = `[out:json][timeout:12];
+(
+  nwr["amenity"~"^(hospital|clinic|school|university|college|marketplace|cafe)$"](${s},${w},${n},${e});
+  nwr["shop"~"^(supermarket|mall|department_store)$"](${s},${w},${n},${e});
+);
+out center 140;`;
+
+    const endpoints = [
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter"
+    ];
+
+    let elements = null;
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body: `data=${encodeURIComponent(query)}`,
+          signal: poiAbortCtrl.signal
+        });
+        if (!res.ok) continue;
+        const json = await res.json();
+        if (Array.isArray(json?.elements)) {
+          elements = json.elements;
+          break;
+        }
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+
+    if (el.btnTogglePoiLayer) {
+      el.btnTogglePoiLayer.textContent = showVietnamPois ? "🏥 Địa điểm VN: BẬT" : "🏥 Địa điểm VN: Tắt";
+    }
+
+    if (!elements) {
+      showToast("⚠️ Máy chủ dữ liệu địa điểm OSM đang bận, thử kéo nhẹ bản đồ để tải lại nhé.", "warn");
+      return;
+    }
+
+    const parsed = [];
+    const seenNames = new Set();
+
+    for (const item of elements) {
+      const tags = item.tags || {};
+      const name = (tags["name:vi"] || tags.name || "").trim();
+      if (!name) continue;
+
+      const meta = classifyOsmPoi(tags);
+      if (!meta) continue;
+
+      const lat = typeof item.lat === "number" ? item.lat : item.center?.lat;
+      const lng = typeof item.lon === "number" ? item.lon : item.center?.lon;
+      if (typeof lat !== "number" || typeof lng !== "number") continue;
+
+      const dedupeKey = `${meta.kind}|${name.toLowerCase()}`;
+      if (seenNames.has(dedupeKey)) continue;
+      seenNames.add(dedupeKey);
+
+      const addrParts = [tags["addr:housenumber"], tags["addr:street"], tags["addr:suburb"], tags["addr:district"]]
+        .filter(Boolean)
+        .join(", ");
+
+      parsed.push({
+        lat,
+        lng,
+        name,
+        address: addrParts || meta.label,
+        meta
+      });
+    }
+
+    // Giới hạn cache 20 khung nhìn gần nhất để không tốn RAM trình duyệt
+    if (poiBboxCache.size >= 20) {
+      const firstKey = poiBboxCache.keys().next().value;
+      poiBboxCache.delete(firstKey);
+    }
+    poiBboxCache.set(cacheKey, parsed);
+
+    renderVietnamPoiMarkers(parsed);
+    if (showLoadingToast) {
+      showToast(`🏥 Đã tải ${parsed.length} địa điểm thực tế (Bệnh viện, Trường học, Siêu thị, Cà phê) quanh khu vực này!`, "info");
+    }
+  }
+
+  function renderVietnamPoiMarkers(pois) {
+    vietnamPoiLayer.clearLayers();
+    if (!showVietnamPois || !Array.isArray(pois)) return;
+
+    // Ưu tiên hiển thị Bệnh viện, Trường học, Siêu thị trước, sau đó tới Quán cà phê để bản đồ gọn gàng không bị rối
+    const priority = { hospital: 1, market: 2, school: 3, cafe: 4 };
+    const sorted = [...pois].sort((a, b) => (priority[a.meta.kind] || 9) - (priority[b.meta.kind] || 9));
+    const maxToShow = map.getZoom() >= 15 ? 90 : 45;
+
+    sorted.slice(0, maxToShow).forEach((p) => {
+      const icon = L.divIcon({
+        className: "",
+        html: `<div class="poi-badge-marker ${p.meta.cls}">
+                 <span class="poi-dot">${p.meta.icon}</span>
+                 <span class="poi-name">${escapeHtml(p.name)}</span>
+               </div>`,
+        iconSize: null,
+        iconAnchor: [14, 12]
+      });
+
+      const marker = L.marker([p.lat, p.lng], { icon, zIndexOffset: 150 }).addTo(vietnamPoiLayer);
+
+      const popupNode = document.createElement("div");
+      popupNode.style.minWidth = "200px";
+      popupNode.innerHTML = `
+        <div style="font-size:11px;font-weight:700;color:#64748b;">${p.meta.icon} ${escapeHtml(p.meta.label)}</div>
+        <div style="font-size:13.5px;font-weight:800;margin-top:2px;">${escapeHtml(p.name)}</div>
+        <div style="font-size:11.5px;color:#475569;margin-top:2px;">${escapeHtml(p.address)}</div>
+        <div class="poi-popup-actions">
+          <button type="button" class="poi-popup-btn js-poi-deliver">🎯 Ghim điểm đến</button>
+          <button type="button" class="poi-popup-btn secondary js-poi-depot">🏭 Đặt làm Kho</button>
+        </div>
+      `;
+
+      popupNode.querySelector(".js-poi-deliver")?.addEventListener("click", async () => {
+        map.closePopup();
+        const me = getSelectedMember();
+        if (!me) return;
+        if (me.activeTripId) stopSimulator(me.activeTripId);
+        try {
+          await apiFetch(`/api/fleet-board/drivers/${me.driverId}/start-to-pin`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              depotLat: state.depotLat,
+              depotLng: state.depotLng,
+              depotAddress: state.depotAddress,
+              destLat: Number(p.lat.toFixed(6)),
+              destLng: Number(p.lng.toFixed(6)),
+              destLabel: `${p.name} (${p.address})`
+            })
+          });
+          setMockSpeedMultiplier(1, { silent: true });
+          showToast(`🎯 Đã ghim điểm "${p.name}" & vẽ tuyến ngắn nhất — bấm "▶ Chạy thử" khi bạn sẵn sàng!`, "info");
+          await refreshFleetBoard(true);
+          fitMapToMyRoute();
+        } catch (err) {
+          showToast(`❌ Lỗi tìm tuyến: ${err.message}`, "error");
+        }
+      });
+
+      popupNode.querySelector(".js-poi-depot")?.addEventListener("click", async () => {
+        map.closePopup();
+        applyNewDepotCoords(p.lat, p.lng, p.name, false);
+        el.depotCoordChip.textContent = `Kho: ${p.name}`;
+        showToast(`🏭 Đã đặt Kho tại "${p.name}" & gom các xe chờ về đây!`, "info");
+        await refreshFleetBoard(true);
+      });
+
+      marker.bindPopup(popupNode);
+    });
+  }
+
+  map.on("moveend zoomend", () => {
+    if (!showVietnamPois) return;
+    if (poiFetchTimer) clearTimeout(poiFetchTimer);
+    poiFetchTimer = setTimeout(() => fetchAndRenderVietnamPois({ showLoadingToast: false }), 450);
+  });
 
   function animateMarkerSmoothly(driverId, marker, targetLat, targetLng, durationMs = 950) {
     const prevRaf = markerAnimations.get(driverId);
@@ -149,37 +861,7 @@
 
     // Nhận vị trí real-time của BẤT KỲ xe nào trong 4 xe đang chạy!
     hubConnection.on("ReceiveLiveTrackingUpdate", (u) => {
-      if (!u) return;
-
-      // 1. Cập nhật vị trí marker trên bản đồ chung cho ĐÚNG chiếc xe đó (kể cả khi đang đăng nhập tài khoản khác!)
-      const member = state.fleet.find((f) => f.activeTripId === u.tripId);
-      if (member) {
-        member.currentLat = u.lat;
-        member.currentLng = u.lng;
-        member.currentSpeedKmh = u.smoothedSpeedKmh;
-        member.state = "IN_TRANSIT";
-        member.estimatedArrivalUtc = u.broadcastEtaUtc;
-        member.estimatedRemainingMinutes = u.estimatedRemainingMinutes;
-        member.trafficAdvisoryMessage = u.trafficAdvisoryMessage;
-        renderSingleTruckMarker(member);
-      }
-
-      // 2. CHỈ vẽ tuyến & cập nhật Live ETA nếu đúng là chuyến của TÀI KHOẢN ĐANG CHỌN!
-      const myMember = getSelectedMember();
-      if (myMember && myMember.activeTripId === u.tripId) {
-        if (u.wasRerouted && u.updatedRoute) {
-          state.myRoute = u.updatedRoute;
-          renderMyRouteAndStops();
-          const sim = state.activeSimulators.get(u.tripId);
-          if (sim) {
-            sim.polyline = u.updatedRoute.polyline;
-            sim.idx = 0;
-            sim.subProgress = 0;
-          }
-          showToast("🔀 Lệch tuyến > 50m: Backend đã tự gọi OSRM vẽ lại tuyến mới!", "warn");
-        }
-        renderMyLiveBanner(u);
-      }
+      handleLiveTrackingUpdate(u);
     });
 
     hubConnection.on("ReceiveSimulationStateChanged", async (simState) => {
@@ -191,14 +873,25 @@
       updateDemoButtonsState();
       renderJamZonesOnMap();
 
+      if (state.isResetting) return;
+
       const myMember = getSelectedMember();
       if (myMember && myMember.state === "IN_TRANSIT" && myMember.activeTripId) {
         await loadMyActiveRouteAndLiveState(myMember.activeTripId);
+        if (state.myRoute?.polyline) {
+          syncTrafficCarsForTrip(myMember.activeTripId, state.myRoute.polyline);
+        }
       }
     });
 
     hubConnection.on("ReceiveDriverOrdersUpdated", async () => {
       await refreshFleetBoard(true);
+      window.dispatchEvent(new CustomEvent("cafefleet:realtime-sync"));
+    });
+
+    hubConnection.on("ReceiveScheduleUpdated", async (payload) => {
+      await refreshFleetBoard(true);
+      window.dispatchEvent(new CustomEvent("cafefleet:realtime-sync", { detail: payload }));
     });
 
     hubConnection.onreconnecting(() => setConnStatus("connecting", "Đang nối lại..."));
@@ -221,6 +914,86 @@
   function setConnStatus(mode, text) {
     el.signalrPill.className = `conn-pill conn-${mode}`;
     el.signalrText.textContent = text;
+  }
+
+  function handleLiveTrackingUpdate(u) {
+    if (!u) return;
+
+    // 1. Cập nhật vị trí marker & thông tin realtime trên bản đồ chung cho ĐÚNG chiếc xe đó
+    const member = state.fleet.find((f) => f.activeTripId === u.tripId);
+    if (member) {
+      member.currentLat = u.lat;
+      member.currentLng = u.lng;
+      member.currentSpeedKmh = u.smoothedSpeedKmh;
+      member.state = "IN_TRANSIT";
+      member.estimatedArrivalUtc = u.broadcastEtaUtc;
+      member.estimatedRemainingMinutes = u.estimatedRemainingMinutes;
+      member.trafficAdvisoryMessage = u.trafficAdvisoryMessage;
+      renderSingleTruckMarker(member);
+    }
+
+    if (showAllDriverRoutes && u.wasRerouted) {
+      renderAllActiveDriverRoutesOverlay();
+    }
+
+    // Phát sự kiện đồng bộ Live ETA realtime sang tab Lịch biểu hôm nay để khớp 100% với Bản đồ!
+    window.dispatchEvent(new CustomEvent("cafefleet:live-eta-update", { detail: u }));
+
+    // 2. CHỈ vẽ tuyến & cập nhật Live ETA nếu đúng là chuyến của TÀI KHOẢN ĐANG CHỌN!
+    const myMember = getSelectedMember();
+    if (myMember && myMember.activeTripId === u.tripId) {
+      if (u.wasRerouted && u.updatedRoute) {
+        state.myRoute = u.updatedRoute;
+        renderMyRouteAndStops();
+        const sim = state.activeSimulators.get(u.tripId);
+        if (sim) {
+          sim.polyline = u.updatedRoute.polyline;
+          sim.cumLen = buildPolylineMetrics(u.updatedRoute.polyline).cum;
+          sim.idx = 0;
+          sim.subProgress = 0;
+        }
+        if (showTrafficCars) {
+          syncTrafficCarsForTrip(u.tripId, u.updatedRoute.polyline);
+        }
+        showToast("🔀 Lệch tuyến > 50m: Backend đã tự gọi OSRM vẽ lại tuyến mới!", "warn");
+      }
+      renderMyLiveBanner(u);
+
+      // Cập nhật live thẻ ETA của đơn hàng ở cột bên phải khớp với banner
+      if (u.nextStop?.orderId) {
+        const orderEtaChip = el.myOrdersList?.querySelector(
+          `.eta-chip[data-order-id="${u.nextStop.orderId}"]`
+        );
+        if (orderEtaChip) {
+          orderEtaChip.textContent = `ETA ${formatVnHourMinute(u.nextStop.estimatedArrivalUtc || u.broadcastEtaUtc)}`;
+        }
+      }
+    }
+  }
+
+  function formatRemainingDistance(meters, { detailed = false } = {}) {
+    const m = Math.max(0, Number(meters ?? 0));
+    if (m < 1000) {
+      return `${Math.round(m)} m`;
+    }
+    const kmStr = (m / 1000).toFixed(2);
+    return detailed ? `${kmStr} km (${Math.round(m).toLocaleString("vi-VN")} m)` : `${kmStr} km`;
+  }
+
+  function setMockSpeedMultiplier(multiplier, { silent = false } = {}) {
+    const m = Number.isFinite(Number(multiplier)) && Number(multiplier) >= 1 ? Number(multiplier) : 1;
+    state.mockMultiplier = m;
+    document.querySelectorAll(".speed-pill").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.multiplier) === m);
+    });
+    if (!silent) {
+      showToast(
+        m === 1
+          ? "⏱️ Chế độ 1x: xe đang chạy đúng tốc độ thời gian thực 1:1 ngoài đời!"
+          : `⏩ Đã chuyển tốc độ mô phỏng sang ${m}x.`,
+        "info"
+      );
+    }
   }
 
   // ================= HELPERS =================
@@ -459,7 +1232,7 @@
 
       const hadSaved = loadSavedDepotIfAny();
       showToast(
-        `${reason} Hãy gõ địa chỉ vào ô "🔍 Gõ địa chỉ Kho" hoặc bấm "📌 Chọn Kho trên Map"!`,
+        `${reason} Hãy gõ địa chỉ vào ô "🔍 Gõ địa chỉ Kho" hoặc kéo icon 🏭 Kho trực tiếp trên bản đồ!`,
         "warn"
       );
       return hadSaved;
@@ -476,24 +1249,24 @@
     el.btnSearchDepotAddress.textContent = "⏳";
 
     try {
-      const q = encodeURIComponent(`${query}, TP. Hồ Chí Minh, Việt Nam`);
+      // Cho phép tìm địa chỉ ở bất kỳ đâu tại Việt Nam (không ép cứng TP.HCM, không giựt tọa độ về chỗ cũ)
+      const q = encodeURIComponent(query);
       const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=vn&q=${q}`;
       const res = await fetch(url, { headers: { Accept: "application/json" } });
       const items = await res.json();
 
       if (!Array.isArray(items) || items.length === 0) {
-        showToast(`Không tìm thấy địa chỉ "${query}". Hãy thử gõ tên đường rõ hơn (VD: 188 Lê Văn Việt, Quận 9).`, "warn");
+        showToast(`Không tìm thấy địa chỉ "${query}". Hãy thử gõ rõ hơn (VD: 188 Lê Văn Việt, Quận 9).`, "warn");
         return;
       }
 
-      const rawLat = Number(items[0].lat);
-      const rawLng = Number(items[0].lon);
-      const snapped = await snapCoordsToRoad(rawLat, rawLng);
-      const shortName = snapped.roadName || query;
+      const exactLat = Number(items[0].lat);
+      const exactLng = Number(items[0].lon);
+      const shortName = query;
 
-      applyNewDepotCoords(snapped.lat, snapped.lng, shortName, false);
+      applyNewDepotCoords(exactLat, exactLng, shortName, false);
       el.depotCoordChip.textContent = `Kho: ${shortName}`;
-      showToast(`📍 Đã đặt Kho chính xác tại "${shortName}" & gom 4 xe về đây!`, "info");
+      showToast(`📍 Đã đặt Kho tại "${shortName}" & gom các xe chờ về đây!`, "info");
 
       await refreshFleetBoard(true);
       map.setView([state.depotLat, state.depotLng], 15, { animate: true });
@@ -569,23 +1342,122 @@
       }
     }
 
+    if (showAllDriverRoutes) {
+      await renderAllActiveDriverRoutesOverlay();
+    } else {
+      allOtherRoutesLayer.clearLayers();
+    }
+
     updateDemoButtonsState();
+  }
+
+  async function renderAllActiveDriverRoutesOverlay() {
+    allOtherRoutesLayer.clearLayers();
+    if (!showAllDriverRoutes) return;
+
+    try {
+      const res = await apiFetch("/api/warehouse/active-routes");
+      const items = res?.data || [];
+      const palette = ["#2563eb", "#7c3aed", "#db2777", "#0891b2"];
+      const isDarkBasemap = state.mapStyle === "osm_dark";
+
+      items.forEach((item, idx) => {
+        // Tuyến của tài xế đang chọn đã được vẽ màu ùn tắc ở myRouteLayer -> vẽ 2-3 tài xế còn lại bằng đường có viền nổi rõ
+        if (item.driverId === state.selectedDriverId) return;
+        const pts = item.route?.polyline || [];
+        if (pts.length < 2) return;
+
+        const color = palette[idx % palette.length];
+        const latLngs = pts.map((p) => [p.lat, p.lng]);
+
+        // Lớp viền ngoài (casing) để dễ nhìn tuyến của từng chiếc xe tải trên bản đồ Quản lý kho
+        L.polyline(latLngs, {
+          color: isDarkBasemap ? "#0f172a" : "#ffffff",
+          weight: 7.5,
+          opacity: 0.85,
+          interactive: false
+        }).addTo(allOtherRoutesLayer);
+
+        const routeLine = L.polyline(latLngs, {
+          color,
+          weight: 4.5,
+          dashArray: "10 6",
+          opacity: 0.92
+        })
+          .bindTooltip(
+            `🚚 ${item.driverName} (${item.vehiclePlate}) → ${item.destinationBranchName} • Bấm để xem chi tiết`,
+            { sticky: true }
+          )
+          .addTo(allOtherRoutesLayer);
+
+        routeLine.on("click", () => switchDriverView(item.driverId, { fitMap: false }));
+
+        // Chấm đích nhỏ cùng màu tuyến của xe đó
+        const endPt = pts[pts.length - 1];
+        const stopIcon = L.divIcon({
+          className: "",
+          html: `<div class="other-stop-pin" style="background:${color};">★</div>`,
+          iconSize: [22, 22],
+          iconAnchor: [11, 11]
+        });
+        L.marker([endPt.lat, endPt.lng], { icon: stopIcon, zIndexOffset: 300 })
+          .bindTooltip(`Điểm giao của ${item.driverName}: ${item.destinationBranchName}`)
+          .on("click", () => switchDriverView(item.driverId, { fitMap: false }))
+          .addTo(allOtherRoutesLayer);
+
+        // Nếu bật xe con lưu thông -> thả nhẹ vài xe lưu thông trên cả tuyến của các xe tải khác!
+        if (showTrafficCars && !trafficCarsByTrip.has(item.tripId)) {
+          syncTrafficCarsForTrip(item.tripId, pts);
+        }
+      });
+    } catch (err) {
+      console.warn("Load all active routes error:", err);
+    }
   }
 
   async function loadMyActiveRouteAndLiveState(tripId) {
     try {
-      const [routeRes, liveRes] = await Promise.all([
-        apiFetch(`/api/routes/trips/${tripId}/cached`),
-        apiFetch(`/api/tracking/trips/${tripId}/live-state`)
-      ]);
+      const liveRes = await apiFetch(`/api/tracking/trips/${tripId}/live-state`);
+      const liveData = liveRes?.data;
+
+      // Chặn tuyệt đối: nếu chuyến KHÔNG còn ở trạng thái InProgress (VD vừa bấm Về Kho) -> KHÔNG vẽ tuyến!
+      const currentMe = getSelectedMember();
+      if (
+        state.isResetting ||
+        !liveData ||
+        liveData.tripStatus !== "InProgress" ||
+        !currentMe ||
+        currentMe.state !== "IN_TRANSIT" ||
+        currentMe.activeTripId !== tripId
+      ) {
+        state.myRoute = null;
+        state.myLiveState = null;
+        myRouteLayer.clearLayers();
+        myStopsLayer.clearLayers();
+        return;
+      }
+
+      const routeRes = await apiFetch(`/api/routes/trips/${tripId}/cached`);
+
+      // Kiểm tra lại lần 2 sau khi gọi OSRM xong để chống race-condition bấm Về Kho giữa chừng
+      const latestMe = getSelectedMember();
+      if (
+        state.isResetting ||
+        !latestMe ||
+        latestMe.state !== "IN_TRANSIT" ||
+        latestMe.activeTripId !== tripId
+      ) {
+        return;
+      }
 
       state.myRoute = routeRes.data;
-      state.myLiveState = liveRes.data;
+      state.myLiveState = liveData;
 
       renderMyRouteAndStops();
-      if (state.myLiveState) {
-        renderMyLiveBanner(state.myLiveState);
+      if (state.myRoute?.polyline) {
+        syncTrafficCarsForTrip(tripId, state.myRoute.polyline);
       }
+      renderMyLiveBanner(state.myLiveState);
       el.demoBar.classList.remove("hidden");
       updateDemoButtonsState();
     } catch (err) {
@@ -673,17 +1545,29 @@
               <div class="order-cargo">☕ ${escapeHtml(o.cargoDescription)}</div>
             </div>
             <div class="order-right">
-              <span class="eta-chip">${isDone ? "Đã giao" : `ETA ${etaStr}`}</span>
-              ${
-                !isDone && member.state === "IN_TRANSIT"
-                  ? `<button class="btn btn-ghost btn-sm btn-deliver-order" data-order-id="${o.id}" type="button">✓ Giao xong</button>`
-                  : ""
-              }
+              <span class="eta-chip" data-order-id="${o.id}">${isDone ? "Đã giao" : `ETA ${etaStr}`}</span>
+              <div style="display:flex;gap:4px;">
+                <button class="btn btn-ghost btn-sm btn-print-order" data-order-id="${o.id}" type="button" title="In phiếu chi tiết đơn">🖨️ In</button>
+                ${
+                  !isDone && member.state === "IN_TRANSIT"
+                    ? `<button class="btn btn-ghost btn-sm btn-deliver-order" data-order-id="${o.id}" type="button">✓ Giao xong</button>`
+                    : ""
+                }
+              </div>
             </div>
           </div>
         `;
       })
       .join("");
+
+    el.myOrdersList.querySelectorAll(".btn-print-order").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const orderId = Number(btn.dataset.orderId);
+        if (window.WarehousePortal?.openPrintOrder) {
+          window.WarehousePortal.openPrintOrder(orderId);
+        }
+      });
+    });
 
     el.myOrdersList.querySelectorAll(".btn-deliver-order").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -728,12 +1612,17 @@
 
     const etaStr = formatVnHourMinute(u.broadcastEtaUtc);
     const remainMins = u.estimatedRemainingMinutes ?? 0;
-    const remainKm = Number(u.remainingDistanceKm ?? 0).toFixed(1);
+    const remainMeters =
+      typeof u.remainingDistanceMeters === "number"
+        ? u.remainingDistanceMeters
+        : Number(u.remainingDistanceKm ?? 0) * 1000;
+    const remainShort = formatRemainingDistance(remainMeters, { detailed: false });
+    const remainDetailed = formatRemainingDistance(remainMeters, { detailed: true });
 
     el.bannerContext.textContent = `${u.driverName} (${u.vehiclePlate}) • ${u.tripCode}${
       u.nextStop ? ` • Điểm kế: ${u.nextStop.customerName}` : ""
     }`;
-    el.etaHeadline.textContent = `Dự kiến đến lúc ${etaStr} • Còn ${remainMins} phút • ${remainKm} km`;
+    el.etaHeadline.textContent = `Dự kiến đến lúc ${etaStr} • Còn ${remainMins} phút • ${remainShort}`;
 
     const level = (u.trafficLevel || "GREEN").toUpperCase();
     if (level === "RED") {
@@ -755,15 +1644,7 @@
       el.advisoryBanner.classList.add("hidden");
     }
 
-    const me = getSelectedMember();
-    el.originLabel.textContent = state.usingRealGpsDepot ? "📍 Kho (GPS hiện tại)" : "📍 Kho Trung Tâm";
-    el.destLabel.textContent = u.nextStop?.customerName || me?.destinationBranchName || "Chi nhánh đích";
-
-    const pct = Math.min(100, Math.max(0, Number(u.completionPercent ?? 0)));
-    el.progressPercentText.textContent = `${pct.toFixed(0)}%`;
-    el.progressBarFill.style.width = `${pct}%`;
-
-    el.subRemainingKm.textContent = `${remainKm} km`;
+    el.subRemainingKm.textContent = remainDetailed;
     const rawSpd = Number(u.rawSpeedKmh ?? 0);
     const emaSpd = Number(u.smoothedSpeedKmh ?? 0);
     const stopTag = rawSpd <= 0.5 ? " • ⏸ Đang dừng xe" : "";
@@ -774,83 +1655,151 @@
   // ================= MAP LAYERS =================
   function renderDepotMarker() {
     depotLayer.clearLayers();
+
+    // Gom toàn bộ các xe đang đứng chờ tại Kho thành 1 cụm duy nhất cố định theo pixel (không bị vỡ/chồng khi zoom ra vào!)
+    const parkedTrucks = state.fleet.filter((f) => f.state !== "IN_TRANSIT");
+    const hasSelectedInside = parkedTrucks.some((f) => f.driverId === state.selectedDriverId);
+
+    const badgeHtml =
+      parkedTrucks.length > 0
+        ? `<span class="depot-cluster-count">🚚 ×${parkedTrucks.length}</span>`
+        : "";
+
     const icon = L.divIcon({
       className: "",
-      html: `<div class="depot-pin" title="Kéo thả để dời vị trí Kho">🏭</div>`,
-      iconSize: [34, 34],
-      iconAnchor: [17, 17]
+      html: `<div class="depot-cluster-wrap ${hasSelectedInside ? "has-selected" : ""}" title="Kéo thả để dời vị trí Kho">
+               <div class="depot-cluster-pill ${hasSelectedInside ? "has-selected" : ""}">
+                 <span>🏭 Kho</span>
+                 ${badgeHtml}
+               </div>
+               <div class="depot-cluster-arrow"></div>
+               <div class="depot-cluster-anchor-dot"></div>
+             </div>`,
+      iconSize: [150, 56],
+      iconAnchor: [75, 52]
     });
-    const marker = L.marker([state.depotLat, state.depotLng], { icon, draggable: true })
+
+    const parkedListHtml =
+      parkedTrucks.length > 0
+        ? `<ul class="depot-popup-list">${parkedTrucks
+            .map(
+              (t) =>
+                `<li class="depot-popup-item">
+                   <span><strong>${escapeHtml(t.vehiclePlate)}</strong> • ${escapeHtml(t.driverName)}</span>
+                   <span>${t.pendingOrderCount > 0 ? `📦 ${t.pendingOrderCount} đơn` : "Rảnh"}</span>
+                 </li>`
+            )
+            .join("")}</ul>`
+        : `<div style="margin-top:4px;font-size:12px;color:#059669;">Tất cả 4 xe đều đang xuất phát giao hàng!</div>`;
+
+    const marker = L.marker([state.depotLat, state.depotLng], {
+      icon,
+      draggable: true,
+      zIndexOffset: hasSelectedInside ? 900 : 400
+    })
       .bindPopup(
-        `<strong>${escapeHtml(state.depotAddress)}</strong><br/>Tọa độ: ${state.depotLat}, ${state.depotLng}<br/><em>(Kéo icon này để đổi vị trí Kho &amp; gom 4 xe theo)</em>`
+        `<div style="min-width:230px;">
+           <strong>${escapeHtml(state.depotAddress)}</strong>
+           <div style="font-size:11.5px;color:#64748b;">Xe đang đỗ tại Kho: <strong>${parkedTrucks.length}</strong> xe (kéo icon để dời Kho)</div>
+           ${parkedListHtml}
+         </div>`
       )
       .addTo(depotLayer);
 
     marker.on("dragend", async (e) => {
+      // Giữ NGUYÊN chính xác tọa độ người dùng vừa thả (không gọi snap để không bị giựt ngược về chỗ cũ!)
       const pos = e.target.getLatLng();
-      applyNewDepotCoords(pos.lat, pos.lng, "Vị trí Kho đã chọn", false);
-      showToast("🏭 Đã dời Kho & gom các xe đang chờ về vị trí mới!", "info");
+      applyNewDepotCoords(pos.lat, pos.lng, "Vị trí Kho tự chọn", false);
+      el.depotCoordChip.textContent = `Kho: ${pos.lat.toFixed(4)}, ${pos.lng.toFixed(4)}`;
+      showToast("🏭 Đã đặt Kho tại đúng vị trí bạn vừa thả & gom các xe chờ theo!", "info");
       await refreshFleetBoard(true);
     });
   }
 
   function renderAllFourTrucksOnMap() {
-    const activeIds = new Set(state.fleet.map((f) => f.driverId));
+    // Cập nhật cụm Kho (gom tất cả xe chưa chạy lại 1 cụm sạch sẽ, bất kể mức zoom)
+    renderDepotMarker();
+
+    // CHỈ vẽ marker xe tải riêng cho những xe ĐANG CHẠY (IN_TRANSIT) để tách ra khỏi cụm Kho
+    const movingMembers = state.fleet.filter((f) => f.state === "IN_TRANSIT");
+    const movingIds = new Set(movingMembers.map((f) => f.driverId));
+
     for (const [id, marker] of fleetMarkers.entries()) {
-      if (!activeIds.has(id)) {
+      if (!movingIds.has(id)) {
+        const raf = markerAnimations.get(id);
+        if (raf) cancelAnimationFrame(raf);
+        markerAnimations.delete(id);
         map.removeLayer(marker);
         fleetMarkers.delete(id);
       }
     }
-    state.fleet.forEach((member) => renderSingleTruckMarker(member));
+
+    movingMembers.forEach((member) => renderSingleTruckMarker(member));
   }
 
   function renderSingleTruckMarker(member) {
+    // Nếu xe chưa chạy (đang đỗ tại Kho) -> nằm trong cụm Kho chứ không vẽ marker rời
+    if (member.state !== "IN_TRANSIT") {
+      const existing = fleetMarkers.get(member.driverId);
+      if (existing) {
+        map.removeLayer(existing);
+        fleetMarkers.delete(member.driverId);
+      }
+      renderDepotMarker();
+      return;
+    }
+
     const isMe = member.driverId === state.selectedDriverId;
-    const circleClass = isMe
-      ? "mine"
-      : member.state === "IN_TRANSIT"
-      ? "other-moving"
-      : "other-idle";
+    const circleClass = isMe ? "mine" : "other-moving";
 
     const shortName = member.driverName.split(" ").slice(-1)[0] || member.driverName;
     const label = isMe ? `Bạn (${member.vehiclePlate})` : `${shortName} (${member.vehiclePlate})`;
 
-    const icon = L.divIcon({
-      className: "",
-      html: `<div class="truck-marker-wrap">
-               <div class="truck-circle ${circleClass}">🚚</div>
-               <div class="truck-plate-tag ${isMe ? "mine" : ""}">${escapeHtml(label)}</div>
-             </div>`,
-      iconSize: [110, 52],
-      iconAnchor: [55, 22]
-    });
-
-    const statusStr =
-      member.state === "IN_TRANSIT"
-        ? `Đang giao (${member.currentSpeedKmh} km/h)`
-        : member.state === "READY_AT_DEPOT"
-        ? "Đang chờ xuất phát tại Kho"
-        : "Đang rảnh tại Kho";
-
+    const iconKey = `${isMe ? "me" : "other"}|${member.vehiclePlate}|${shortName}`;
     const popupHtml = `<strong>${escapeHtml(member.driverName)} • ${escapeHtml(member.vehiclePlate)}</strong><br/>
-      Trạng thái: ${statusStr}${
-      !isMe && member.state === "IN_TRANSIT" ? "<br/><em>(Chế độ xem đồng nghiệp: ẩn tuyến để bản đồ gọn)</em>" : ""
-    }`;
+      Trạng thái: Đang giao (${member.currentSpeedKmh} km/h)`;
 
     let marker = fleetMarkers.get(member.driverId);
     if (!marker) {
+      const icon = L.divIcon({
+        className: "",
+        html: `<div class="truck-marker-wrap">
+                 <div class="truck-circle ${circleClass}">🚚</div>
+                 <div class="truck-plate-tag ${isMe ? "mine" : ""}">${escapeHtml(label)}</div>
+               </div>`,
+        iconSize: [120, 54],
+        iconAnchor: [60, 18]
+      });
       marker = L.marker([member.currentLat, member.currentLng], {
         icon,
         zIndexOffset: isMe ? 1000 : 500
       }).addTo(map);
+      marker._lastIconKey = iconKey;
+      marker.bindPopup(popupHtml);
       fleetMarkers.set(member.driverId, marker);
     } else {
       animateMarkerSmoothly(member.driverId, marker, member.currentLat, member.currentLng, 950);
-      marker.setIcon(icon);
-      marker.setZIndexOffset(isMe ? 1000 : 500);
+      // Chỉ dựng lại DOM icon khi đổi tài khoản đang chọn / biển số để tránh chớp nháy marker mỗi giây!
+      if (marker._lastIconKey !== iconKey) {
+        const icon = L.divIcon({
+          className: "",
+          html: `<div class="truck-marker-wrap">
+                   <div class="truck-circle ${circleClass}">🚚</div>
+                   <div class="truck-plate-tag ${isMe ? "mine" : ""}">${escapeHtml(label)}</div>
+                 </div>`,
+          iconSize: [120, 54],
+          iconAnchor: [60, 18]
+        });
+        marker.setIcon(icon);
+        marker._lastIconKey = iconKey;
+        marker.setZIndexOffset(isMe ? 1000 : 500);
+      }
+      if (marker.getPopup()) {
+        marker.getPopup().setContent(popupHtml);
+      } else {
+        marker.bindPopup(popupHtml);
+      }
     }
-    marker.bindPopup(popupHtml);
   }
 
   function renderMyRouteAndStops() {
@@ -867,6 +1816,19 @@
         ? route.trafficSegments
         : [{ fromIndex: 0, toIndex: pts.length - 1, trafficLevel: "GREEN" }];
 
+    const isDarkBasemap = state.mapStyle === "osm_dark";
+    const fullCoords = pts.map((p) => [p.lat, p.lng]);
+
+    // Lớp viền ngoài (Casing) giúp tuyến đường nổi khối rõ nét kiểu Google Maps / Xanh SM trên mọi nền bản đồ
+    L.polyline(fullCoords, {
+      color: isDarkBasemap ? "#0f172a" : "#ffffff",
+      weight: 10,
+      opacity: isDarkBasemap ? 0.85 : 0.92,
+      lineCap: "round",
+      lineJoin: "round",
+      interactive: false
+    }).addTo(myRouteLayer);
+
     segments.forEach((seg) => {
       const slice = pts.slice(seg.fromIndex, seg.toIndex + 1).map((p) => [p.lat, p.lng]);
       if (slice.length < 2) return;
@@ -876,7 +1838,7 @@
           ? "#ef4444"
           : seg.trafficLevel === "ORANGE"
           ? "#f59e0b"
-          : "#10b981";
+          : "#00b894";
 
       const roadLabel = seg.roadName ? `: ${seg.roadName}` : "";
       const roadType = seg.isMajorRoad ? "Đường chính" : "Đường nhánh";
@@ -889,9 +1851,10 @@
 
       L.polyline(slice, {
         color,
-        weight: seg.trafficLevel === "RED" ? 7 : 6,
-        opacity: 0.92,
-        lineCap: "round"
+        weight: seg.trafficLevel === "RED" ? 6.5 : 5.8,
+        opacity: 0.96,
+        lineCap: "round",
+        lineJoin: "round"
       })
         .bindTooltip(tooltipText, { sticky: true })
         .addTo(myRouteLayer);
@@ -976,6 +1939,7 @@
       tripId,
       driverId: me.driverId,
       polyline: state.myRoute.polyline,
+      cumLen: buildPolylineMetrics(state.myRoute.polyline).cum,
       idx: 0,
       subProgress: 0,
       paused: false,
@@ -983,6 +1947,10 @@
       lastSpeedKmh: 24.0,
       timer: null
     };
+
+    if (showTrafficCars) {
+      syncTrafficCarsForTrip(tripId, state.myRoute.polyline);
+    }
 
     sim.timer = setInterval(() => stepSimulator(sim), 1000);
     state.activeSimulators.set(tripId, sim);
@@ -997,103 +1965,119 @@
       clearInterval(sim.timer);
       state.activeSimulators.delete(tripId);
     }
+    clearTrafficCarsForTrip(tripId);
   }
 
   async function stepSimulator(sim) {
-    const pts = sim.polyline;
-    if (!pts || pts.length < 2 || sim.idx >= pts.length - 1) {
-      stopSimulator(sim.tripId);
-      updateDemoButtonsState();
-      showToast("🎉 Xe đã đến chi nhánh giao hàng!", "info");
-      return;
-    }
-
-    const curPt = pts[sim.idx];
-    const nextPt = pts[sim.idx + 1];
-    const curLat = curPt.lat + (nextPt.lat - curPt.lat) * sim.subProgress;
-    const curLng = curPt.lng + (nextPt.lng - curPt.lng) * sim.subProgress;
-
-    // Khi xe ĐANG TẠM DỪNG: giữ nguyên tọa độ đứng yên và gửi nhịp GPS 0 km/h mỗi 3 giây
-    // để Live ETA trên Backend tiếp tục tịnh tiến theo thời gian thực!
-    if (sim.paused) {
-      sim.pauseHeartbeatTick = (sim.pauseHeartbeatTick || 0) + 1;
-      if (sim.pauseHeartbeatTick === 1 || sim.pauseHeartbeatTick % 3 === 0) {
-        await sendGpsPing({
-          tripId: sim.tripId,
-          lat: Number(curLat.toFixed(6)),
-          lng: Number(curLng.toFixed(6)),
-          currentSpeed: 0.0,
-          timestamp: new Date().toISOString()
-        });
+    if (sim.inFlight) return;
+    sim.inFlight = true;
+    try {
+      const pts = sim.polyline;
+      if (!pts || pts.length < 2 || sim.idx >= pts.length - 1) {
+        stopSimulator(sim.tripId);
+        updateDemoButtonsState();
+        showToast("🎉 Xe đã đến chi nhánh giao hàng!", "info");
+        return;
       }
-      return;
-    }
 
-    // Kiểm tra xem xe có đang đi vào vùng kẹt đỏ hay đang chạy trên ĐƯỜNG CHÍNH (Major Road) không
-    let inHeavyZone = false;
-    let zoneLimitKmh = 99;
-    for (const z of state.congestionZones.filter((x) => x.isActive)) {
-      if (haversineMeters(curLat, curLng, z.latitude, z.longitude) <= (z.radiusMeters || 600)) {
-        inHeavyZone = true;
-        zoneLimitKmh = Math.min(zoneLimitKmh, z.congestionSpeedKmh || 7.5);
+      const curPt = pts[sim.idx];
+      const nextPt = pts[sim.idx + 1];
+      const curLat = curPt.lat + (nextPt.lat - curPt.lat) * sim.subProgress;
+      const curLng = curPt.lng + (nextPt.lng - curPt.lng) * sim.subProgress;
+
+      // Khi xe ĐANG TẠM DỪNG: giữ nguyên tọa độ đứng yên và gửi nhịp GPS 0 km/h mỗi 3 giây
+      // để Live ETA trên Backend tiếp tục tịnh tiến theo thời gian thực!
+      if (sim.paused) {
+        sim.pauseHeartbeatTick = (sim.pauseHeartbeatTick || 0) + 1;
+        if (sim.pauseHeartbeatTick === 1 || sim.pauseHeartbeatTick % 3 === 0) {
+          await sendGpsPing({
+            tripId: sim.tripId,
+            lat: Number(curLat.toFixed(6)),
+            lng: Number(curLng.toFixed(6)),
+            currentSpeed: 0.0,
+            timestamp: new Date().toISOString()
+          });
+        }
+        return;
       }
-    }
 
-    const onMajorRoad = !!(curPt.isMajorRoad || nextPt.isMajorRoad);
+      // Kiểm tra xem xe có đang đi vào vùng kẹt đỏ hay đang chạy trên ĐƯỜNG CHÍNH (Major Road) không
+      let inHeavyZone = false;
+      let zoneLimitKmh = 99;
+      for (const z of state.congestionZones.filter((x) => x.isActive)) {
+        if (haversineMeters(curLat, curLng, z.latitude, z.longitude) <= (z.radiusMeters || 600)) {
+          inHeavyZone = true;
+          zoneLimitKmh = Math.min(zoneLimitKmh, z.congestionSpeedKmh || 7.5);
+        }
+      }
 
-    // Vận tốc biến thiên tự nhiên êm ái theo loại đường & tình trạng giao thông (KHÔNG random dừng vô lý):
-    // - Vùng kẹt đỏ: 6 - 10 km/h
-    // - Giờ cao điểm trên ĐƯỜNG CHÍNH: 14 - 20 km/h (đường nhánh/hẻm vẫn 24 - 30 km/h)
-    // - Đường thông thoáng: 27 - 37 km/h trên đường chính, 22 - 30 km/h trên đường nhánh
-    let speedKmh;
-    if (inHeavyZone) {
-      const target = zoneLimitKmh + (Math.random() - 0.5) * 3.0;
-      speedKmh = Math.max(5.5, Math.min(11.0, sim.lastSpeedKmh * 0.4 + target * 0.6));
-    } else if (state.isPeakHour && onMajorRoad) {
-      const target = 17.0 + (Math.random() - 0.5) * 5.0;
-      speedKmh = Math.max(12.0, Math.min(22.0, sim.lastSpeedKmh * 0.45 + target * 0.55));
-    } else if (onMajorRoad) {
-      const target = 33.0 + (Math.random() - 0.5) * 8.0;
-      speedKmh = Math.max(25.0, Math.min(39.0, sim.lastSpeedKmh * 0.5 + target * 0.5));
-    } else {
-      const target = 26.0 + (Math.random() - 0.5) * 6.0;
-      speedKmh = Math.max(20.0, Math.min(31.0, sim.lastSpeedKmh * 0.5 + target * 0.5));
-    }
+      const onMajorRoad = !!(curPt.isMajorRoad || nextPt.isMajorRoad);
 
-    speedKmh = Number(speedKmh.toFixed(1));
-    sim.lastSpeedKmh = speedKmh;
+      // Tính vị trí dọc tuyến của xe tải để tương tác thật với các xe con chạy chậm/ùn tắc ngay phía trước!
+      const segLenCur = Math.max(0.5, haversineMeters(curPt.lat, curPt.lng, nextPt.lat, nextPt.lng));
+      const truckDistM = (sim.cumLen?.[sim.idx] ?? 0) + segLenCur * sim.subProgress;
+      const slowCarAheadKmh = getSlowestCarAheadKmh(sim.tripId, truckDistM);
 
-    const speedMps = (speedKmh * 1000) / 3600;
-    let stepDistM = speedMps * 1.0 * state.mockMultiplier;
-
-    while (stepDistM > 0 && sim.idx < pts.length - 1) {
-      const a = pts[sim.idx];
-      const b = pts[sim.idx + 1];
-      const segLen = Math.max(1, haversineMeters(a.lat, a.lng, b.lat, b.lng));
-      const remain = (1 - sim.subProgress) * segLen;
-
-      if (stepDistM < remain) {
-        sim.subProgress += stepDistM / segLen;
-        stepDistM = 0;
+      // Vận tốc biến thiên tự nhiên êm ái theo loại đường, vùng kẹt & dòng xe con phía trước:
+      // - Vùng kẹt đỏ: 6 - 10 km/h
+      // - Bị kẹt sau đuôi xe con chạy chậm / nối đuôi phía trước: giảm tốc bám theo dòng xe con!
+      // - Giờ cao điểm trên ĐƯỜNG CHÍNH: 14 - 20 km/h (đường nhánh/hẻm vẫn 24 - 30 km/h)
+      // - Đường thông thoáng: 27 - 37 km/h trên đường chính, 22 - 30 km/h trên đường nhánh
+      let speedKmh;
+      if (inHeavyZone) {
+        const target = zoneLimitKmh + (Math.random() - 0.5) * 3.0;
+        speedKmh = Math.max(5.5, Math.min(11.0, sim.lastSpeedKmh * 0.4 + target * 0.6));
+      } else if (slowCarAheadKmh !== null) {
+        const target = Math.max(6.0, slowCarAheadKmh + 1.0);
+        speedKmh = Math.max(6.0, Math.min(18.0, sim.lastSpeedKmh * 0.45 + target * 0.55));
+      } else if (state.isPeakHour && onMajorRoad) {
+        const target = 17.0 + (Math.random() - 0.5) * 5.0;
+        speedKmh = Math.max(12.0, Math.min(22.0, sim.lastSpeedKmh * 0.45 + target * 0.55));
+      } else if (onMajorRoad) {
+        const target = 33.0 + (Math.random() - 0.5) * 8.0;
+        speedKmh = Math.max(25.0, Math.min(39.0, sim.lastSpeedKmh * 0.5 + target * 0.5));
       } else {
-        stepDistM -= remain;
-        sim.idx += 1;
-        sim.subProgress = 0;
+        const target = 26.0 + (Math.random() - 0.5) * 6.0;
+        speedKmh = Math.max(20.0, Math.min(31.0, sim.lastSpeedKmh * 0.5 + target * 0.5));
       }
+
+      speedKmh = Number(speedKmh.toFixed(1));
+      sim.lastSpeedKmh = speedKmh;
+
+      const speedMps = (speedKmh * 1000) / 3600;
+      let stepDistM = speedMps * 1.0 * state.mockMultiplier;
+
+      while (stepDistM > 0 && sim.idx < pts.length - 1) {
+        const a = pts[sim.idx];
+        const b = pts[sim.idx + 1];
+        const segLen = Math.max(1, haversineMeters(a.lat, a.lng, b.lat, b.lng));
+        const remain = (1 - sim.subProgress) * segLen;
+
+        if (stepDistM < remain) {
+          sim.subProgress += stepDistM / segLen;
+          stepDistM = 0;
+        } else {
+          stepDistM -= remain;
+          sim.idx += 1;
+          sim.subProgress = 0;
+        }
+      }
+
+      const i = Math.min(sim.idx, pts.length - 1);
+      const j = Math.min(i + 1, pts.length - 1);
+      const lat = i === j ? pts[i].lat : pts[i].lat + (pts[j].lat - pts[i].lat) * sim.subProgress;
+      const lng = i === j ? pts[i].lng : pts[i].lng + (pts[j].lng - pts[i].lng) * sim.subProgress;
+
+      await sendGpsPing({
+        tripId: sim.tripId,
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        currentSpeed: speedKmh,
+        timestamp: new Date().toISOString()
+      });
+    } finally {
+      sim.inFlight = false;
     }
-
-    const i = Math.min(sim.idx, pts.length - 1);
-    const j = Math.min(i + 1, pts.length - 1);
-    const lat = i === j ? pts[i].lat : pts[i].lat + (pts[j].lat - pts[i].lat) * sim.subProgress;
-    const lng = i === j ? pts[i].lng : pts[i].lng + (pts[j].lng - pts[i].lng) * sim.subProgress;
-
-    await sendGpsPing({
-      tripId: sim.tripId,
-      lat: Number(lat.toFixed(6)),
-      lng: Number(lng.toFixed(6)),
-      currentSpeed: speedKmh,
-      timestamp: new Date().toISOString()
-    });
   }
 
   async function sendGpsPing(payload) {
@@ -1101,11 +2085,15 @@
       if (hubConnection && hubConnection.state === signalR.HubConnectionState.Connected) {
         await hubConnection.invoke("SendGpsUpdate", payload);
       } else {
-        await apiFetch("/api/tracking/live-ping", {
+        const res = await apiFetch("/api/tracking/live-ping", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
+        // Nếu đang ở chế độ REST Fallback, cập nhật thẳng UI từ dữ liệu trả về!
+        if (res?.data) {
+          handleLiveTrackingUpdate(res.data);
+        }
       }
     } catch (err) {
       console.warn("Send GPS error:", err);
@@ -1142,63 +2130,28 @@
     }
   });
 
-  el.btnPickDepotOnMap.addEventListener("click", () => {
-    state.pinningDestinationMode = false;
-    el.btnPinDestination.textContent = "🎯 Ghim điểm đến & Chạy";
-
-    state.pickingDepotMode = !state.pickingDepotMode;
-    el.btnPickDepotOnMap.classList.toggle("active-toggle", state.pickingDepotMode);
-    el.btnPickDepotOnMap.textContent = state.pickingDepotMode
-      ? "📌 Đang chọn... (Click lên Map)"
-      : "📌 Chọn Kho trên Map";
-    map.getContainer().style.cursor = state.pickingDepotMode ? "crosshair" : "";
-    if (state.pickingDepotMode) {
-      showToast("👆 Hãy click vào bất kỳ vị trí nào trên bản đồ để đặt Kho & gom 4 xe về đó!", "info");
-    }
-  });
-
   el.btnPinDestination.addEventListener("click", () => {
-    state.pickingDepotMode = false;
-    el.btnPickDepotOnMap.classList.remove("active-toggle");
-    el.btnPickDepotOnMap.textContent = "📌 Chọn Kho trên Map";
-
     state.pinningDestinationMode = !state.pinningDestinationMode;
     el.btnPinDestination.textContent = state.pinningDestinationMode
       ? "🎯 Click điểm đến trên Map..."
-      : "🎯 Ghim điểm đến & Chạy";
+      : "🎯 Ghim điểm đến";
     map.getContainer().style.cursor = state.pinningDestinationMode ? "crosshair" : "";
     if (state.pinningDestinationMode) {
-      showToast("🎯 Hãy click 1 điểm bất kỳ trên bản đồ — hệ thống sẽ tìm đường ngắn nhất từ Kho & cho xe chạy thật!", "info");
+      showToast("🎯 Hãy click 1 điểm bất kỳ trên bản đồ để ghim & vẽ tuyến ngắn nhất (sau đó bấm ▶ Chạy thử khi cần)!", "info");
     }
   });
 
   map.on("click", async (e) => {
-    if (state.pickingDepotMode) {
-      state.pickingDepotMode = false;
-      el.btnPickDepotOnMap.classList.remove("active-toggle");
-      el.btnPickDepotOnMap.textContent = "📌 Chọn Kho trên Map";
-      map.getContainer().style.cursor = "";
-
-      const snapped = await snapCoordsToRoad(e.latlng.lat, e.latlng.lng);
-      const label = snapped.roadName || "Vị trí Kho đã chọn";
-      applyNewDepotCoords(snapped.lat, snapped.lng, label, false);
-      el.depotCoordChip.textContent = `Kho: ${label}`;
-      showToast(`📍 Đã đặt Kho sát mặt đường "${label}" & gom các xe chờ về đây!`, "info");
-      await refreshFleetBoard(true);
-      map.setView([state.depotLat, state.depotLng], Math.max(map.getZoom(), 15), { animate: true });
-      return;
-    }
-
     if (state.pinningDestinationMode) {
       state.pinningDestinationMode = false;
-      el.btnPinDestination.textContent = "⏳ Đang tìm đường ngắn nhất...";
+      el.btnPinDestination.textContent = "⏳ Đang vẽ tuyến...";
       el.btnPinDestination.disabled = true;
       map.getContainer().style.cursor = "";
 
       const me = getSelectedMember();
       if (!me) {
         el.btnPinDestination.disabled = false;
-        el.btnPinDestination.textContent = "🎯 Ghim điểm đến & Chạy";
+        el.btnPinDestination.textContent = "🎯 Ghim điểm đến";
         return;
       }
 
@@ -1217,34 +2170,91 @@
           })
         });
 
-        showToast(`🎯 Đã tìm tuyến đường ngắn nhất tới điểm ghim (${res.data?.route?.provider || "OSRM"}) — xe đang chạy realtime!`, "info");
+        setMockSpeedMultiplier(1, { silent: true });
+        showToast(
+          `🎯 Đã ghim điểm đến & vẽ tuyến ngắn nhất (${res.data?.route?.provider || "OSRM"}) — bấm "▶ Chạy thử" khi bạn muốn xe lăn bánh!`,
+          "info"
+        );
         await refreshFleetBoard(true);
         fitMapToMyRoute();
-
-        const updatedMe = getSelectedMember();
-        if (updatedMe?.activeTripId && !state.activeSimulators.has(updatedMe.activeTripId)) {
-          toggleMockForCurrentDriver();
-        }
       } catch (err) {
         showToast(`❌ Lỗi tìm tuyến tới điểm ghim: ${err.message}`, "error");
       } finally {
         el.btnPinDestination.disabled = false;
-        el.btnPinDestination.textContent = "🎯 Ghim điểm đến & Chạy";
+        el.btnPinDestination.textContent = "🎯 Ghim điểm đến";
       }
     }
   });
 
+  function clearLocalMapRouteCaches({ allDrivers = false } = {}) {
+    // Hủy chế độ ghim điểm nếu đang bật
+    state.pinningDestinationMode = false;
+    el.btnPinDestination.textContent = "🎯 Ghim điểm đến";
+    map.getContainer().style.cursor = "";
+
+    // Xóa sạch cache tuyến đường & trạng thái live phía trình duyệt
+    state.myRoute = null;
+    state.myLiveState = null;
+    myRouteLayer.clearLayers();
+    myStopsLayer.clearLayers();
+    jamZoneLayer.clearLayers();
+
+    if (allDrivers) {
+      state.fleet.forEach((f) => {
+        if (f.state === "IN_TRANSIT") {
+          f.state = f.pendingOrderCount > 0 ? "READY_AT_DEPOT" : "IDLE_AT_DEPOT";
+        }
+      });
+      allOtherRoutesLayer.clearLayers();
+      clearAllTrafficCars();
+      for (const raf of markerAnimations.values()) cancelAnimationFrame(raf);
+      markerAnimations.clear();
+      for (const marker of fleetMarkers.values()) map.removeLayer(marker);
+      fleetMarkers.clear();
+    } else {
+      const me = getSelectedMember();
+      if (me) {
+        if (me.state === "IN_TRANSIT") {
+          me.state = me.pendingOrderCount > 0 ? "READY_AT_DEPOT" : "IDLE_AT_DEPOT";
+        }
+        if (me.activeTripId) clearTrafficCarsForTrip(me.activeTripId);
+        const raf = markerAnimations.get(me.driverId);
+        if (raf) cancelAnimationFrame(raf);
+        markerAnimations.delete(me.driverId);
+        const marker = fleetMarkers.get(me.driverId);
+        if (marker) {
+          map.removeLayer(marker);
+          fleetMarkers.delete(me.driverId);
+        }
+      }
+    }
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.pinningDestinationMode) {
+      state.pinningDestinationMode = false;
+      el.btnPinDestination.textContent = "🎯 Ghim điểm đến";
+      map.getContainer().style.cursor = "";
+      showToast("Đã hủy chế độ ghim điểm đến.", "info");
+    }
+  });
+
   el.btnResetAllFleet.addEventListener("click", async () => {
+    state.isResetting = true;
     for (const tripId of Array.from(state.activeSimulators.keys())) {
       stopSimulator(tripId);
     }
+    clearLocalMapRouteCaches({ allDrivers: true });
+
     try {
       await apiFetch("/api/fleet-board/reset-all", { method: "POST" });
-      showToast("↺ Đã đưa cả 4 xe về trạng thái đứng chờ tại Kho!", "info");
+      showToast("↺ Đã đưa cả 4 xe về Kho & xóa sạch toàn bộ tuyến / cache trước đó!", "info");
       await refreshFleetBoard(true);
       map.setView([state.depotLat, state.depotLng], 14, { animate: true });
     } catch (err) {
       showToast(`Lỗi reset đội xe: ${err.message}`, "error");
+    } finally {
+      state.isResetting = false;
     }
   });
 
@@ -1271,11 +2281,12 @@
         })
       });
 
-      showToast(`▶ ${res.message}`, "info");
+      showToast(`▶ ${res.message} (Mặc định 1x realtime)`, "info");
+      setMockSpeedMultiplier(1, { silent: true });
       await refreshFleetBoard(true);
       fitMapToMyRoute();
 
-      // Tự động cho xe lăn bánh và đẩy GPS real-time qua SignalR ngay khi tài xế bấm Bắt đầu!
+      // Tự động cho xe lăn bánh ở tốc độ 1x và đẩy GPS real-time qua SignalR ngay khi tài xế bấm Bắt đầu!
       const updatedMe = getSelectedMember();
       if (updatedMe?.activeTripId && !state.activeSimulators.has(updatedMe.activeTripId)) {
         toggleMockForCurrentDriver();
@@ -1320,16 +2331,7 @@
   // Demo controls
   document.querySelectorAll(".speed-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".speed-pill").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const m = Number(btn.dataset.multiplier);
-      state.mockMultiplier = Number.isFinite(m) && m >= 1 ? m : 1;
-      showToast(
-        state.mockMultiplier === 1
-          ? "⏱️ Chế độ 1x: xe đang chạy đúng tốc độ thời gian thực 1:1 ngoài đời!"
-          : `⏩ Đã chuyển tốc độ mô phỏng sang ${state.mockMultiplier}x.`,
-        "info"
-      );
+      setMockSpeedMultiplier(btn.dataset.multiplier, { silent: false });
     });
   });
 
@@ -1371,64 +2373,113 @@
     }
   });
 
-  el.btnOffRoute.addEventListener("click", async () => {
-    const me = getSelectedMember();
-    if (!me?.activeTripId) return;
-
-    // Dịch ngang ~200m (> 50m) để kích hoạt OSRM Reroute
-    const offLat = Number((me.currentLat + 0.0017).toFixed(6));
-    const offLng = Number((me.currentLng - 0.0014).toFixed(6));
-    await sendGpsPing({
-      tripId: me.activeTripId,
-      lat: offLat,
-      lng: offLng,
-      currentSpeed: 22.0,
-      timestamp: new Date().toISOString()
+  if (el.btnTrafficCarsToggle) {
+    el.btnTrafficCarsToggle.addEventListener("click", () => {
+      showTrafficCars = !showTrafficCars;
+      el.btnTrafficCarsToggle.classList.toggle("active-toggle", showTrafficCars);
+      el.btnTrafficCarsToggle.textContent = showTrafficCars ? "🚗 Xe lưu thông: BẬT" : "🚗 Xe lưu thông: Tắt";
+      if (showTrafficCars) {
+        const me = getSelectedMember();
+        if (me?.activeTripId && state.myRoute?.polyline) {
+          syncTrafficCarsForTrip(me.activeTripId, state.myRoute.polyline);
+        }
+        if (showAllDriverRoutes) renderAllActiveDriverRoutesOverlay();
+        showToast("🚗 Đã bật mô phỏng xe con lưu thông & ùn tắc trên đường!", "info");
+      } else {
+        clearAllTrafficCars();
+        showToast("Đã ẩn các xe con lưu thông trên bản đồ.", "info");
+      }
     });
-  });
+  }
 
   el.btnResetTrip.addEventListener("click", async () => {
     const me = getSelectedMember();
     if (!me) return;
+    state.isResetting = true;
     if (me.activeTripId) stopSimulator(me.activeTripId);
+    clearLocalMapRouteCaches({ allDrivers: false });
 
     try {
       await apiFetch(`/api/fleet-board/drivers/${me.driverId}/reset`, { method: "POST" });
-      showToast(`↺ Đã đưa xe ${me.vehiclePlate} về lại Kho chờ xuất phát.`, "info");
+      showToast(`↺ Đã đưa xe ${me.vehiclePlate} về Kho & xóa sạch tuyến / cache cũ!`, "info");
       await refreshFleetBoard(true);
+      map.setView([state.depotLat, state.depotLng], 14, { animate: true });
     } catch (err) {
       showToast(`Lỗi reset: ${err.message}`, "error");
+    } finally {
+      state.isResetting = false;
     }
   });
+
+  if (el.btnShowAllRoutes) {
+    el.btnShowAllRoutes.addEventListener("click", async () => {
+      showAllDriverRoutes = !showAllDriverRoutes;
+      el.btnShowAllRoutes.textContent = showAllDriverRoutes
+        ? "👁️ Tuyến tất cả xe: BẬT"
+        : "👁️ Tuyến tất cả xe: Tắt";
+      el.btnShowAllRoutes.classList.toggle("active-toggle", showAllDriverRoutes);
+      if (showAllDriverRoutes) {
+        await renderAllActiveDriverRoutesOverlay();
+        showToast("👁️ Chế độ Quản lý kho: đang hiển thị tuyến của tất cả các tài xế đang chạy!", "info");
+      } else {
+        allOtherRoutesLayer.clearLayers();
+      }
+    });
+  }
+
+  if (el.btnTogglePoiLayer) {
+    el.btnTogglePoiLayer.addEventListener("click", async () => {
+      showVietnamPois = !showVietnamPois;
+      el.btnTogglePoiLayer.classList.toggle("active-toggle", showVietnamPois);
+      el.btnTogglePoiLayer.textContent = showVietnamPois ? "🏥 Địa điểm VN: BẬT" : "🏥 Địa điểm VN: Tắt";
+      if (showVietnamPois) {
+        if (map.getZoom() < 14) {
+          map.setZoom(14);
+        }
+        await fetchAndRenderVietnamPois({ showLoadingToast: true });
+      } else {
+        if (poiAbortCtrl) poiAbortCtrl.abort();
+        vietnamPoiLayer.clearLayers();
+      }
+    });
+  }
 
   el.btnFitAll.addEventListener("click", () => fitMapToMyRoute());
   el.btnFocusMine.addEventListener("click", () => {
     const me = getSelectedMember();
-    if (me) {
+    if (!me) return;
+    if (me.state === "IN_TRANSIT") {
       map.setView([me.currentLat, me.currentLng], 15, { animate: true });
+    } else {
+      map.setView([state.depotLat, state.depotLng], 15, { animate: true });
     }
   });
 
   el.btnToggleMapStyle.addEventListener("click", () => {
-    if (state.mapStyle === "esri") {
-      map.removeLayer(esriStreetLayer);
-      osmLayer.addTo(map);
-      state.mapStyle = "osm";
-      el.btnToggleMapStyle.textContent = "🗺️ Nền: OSM";
-    } else {
-      map.removeLayer(osmLayer);
-      esriStreetLayer.addTo(map);
-      state.mapStyle = "esri";
-      el.btnToggleMapStyle.textContent = "🗺️ Nền: Esri";
-    }
+    const idx = MAP_STYLES.findIndex((s) => s.id === state.mapStyle);
+    const next = MAP_STYLES[(idx + 1) % MAP_STYLES.length];
+    applyMapStyle(next.id, { save: true, silent: false });
   });
+
+  // Expose minimal safe hook cho Warehouse Portal (invalidateSize khi chuyển tab Map <-> Schedule <-> CRUD)
+  window.CafeFleetMap = {
+    invalidateMap: () =>
+      setTimeout(() => {
+        map.invalidateSize();
+        activeBaseLayer?.getMaplibreMap?.()?.resize();
+      }, 80),
+    refreshBoard: () => refreshFleetBoard(true),
+    getDepotCoords: () => ({ lat: state.depotLat, lng: state.depotLng })
+  };
 
   // ================= BOOTSTRAP =================
   (async () => {
     await initSignalR();
-    // 1. Xác định vị trí hiện tại làm Kho TRƯỚC (nhanh qua Wi-Fi/mạng, fallback localStorage/TP.HCM)
-    await detectAndSetCurrentLocationAsDepot({ interactive: false });
-    // 2. Sau khi có tọa độ Kho -> tải đội 4 xe gom về đúng vị trí Kho đó và căn bản đồ vào Kho
+    // Nếu người dùng đã tự chọn vị trí Kho trước đó -> giữ nguyên KHÔNG tự giựt về vị trí IP mạng!
+    const hadCustomDepot = loadSavedDepotIfAny();
+    if (!hadCustomDepot) {
+      await detectAndSetCurrentLocationAsDepot({ interactive: false });
+    }
     await refreshFleetBoard(false);
     map.setView([state.depotLat, state.depotLng], 14, { animate: true });
   })();

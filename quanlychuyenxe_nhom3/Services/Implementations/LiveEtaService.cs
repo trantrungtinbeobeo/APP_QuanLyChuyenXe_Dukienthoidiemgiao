@@ -229,7 +229,7 @@ public class LiveEtaService(
             trip.ActualDepartureTime ??= pingTimeUtc;
         }
 
-        var nextStop = UpdateRemainingStopsEta(trip, request.Lat, request.Lng, smoothedSpeedKmh, pingTimeUtc);
+        var nextStop = UpdateRemainingStopsEta(trip, request.Lat, request.Lng, smoothedSpeedKmh, pingTimeUtc, broadcastEtaUtc);
 
         await db.SaveChangesAsync(cancellationToken);
 
@@ -447,7 +447,8 @@ public class LiveEtaService(
         double currentLat,
         double currentLng,
         double smoothedSpeedKmh,
-        DateTimeOffset pingTimeUtc)
+        DateTimeOffset pingTimeUtc,
+        DateTimeOffset tripBroadcastEtaUtc)
     {
         var pendingStops = trip.Orders
             .Where(o => o.Status is not (OrderStatus.Delivered or OrderStatus.Failed))
@@ -457,19 +458,31 @@ public class LiveEtaService(
 
         if (pendingStops.Count == 0) return null;
 
-        var speedMps = Math.Max(1.39, (smoothedSpeedKmh * 1000.0) / 3600.0);
+        var totalSpanSeconds = Math.Max(0.0, (tripBroadcastEtaUtc - pingTimeUtc).TotalSeconds);
+        var legDistances = new List<double>(pendingStops.Count);
         double cumulativeMeters = 0.0;
         double prevLat = currentLat;
         double prevLng = currentLng;
+
+        foreach (var stop in pendingStops)
+        {
+            var legMeters = Math.Max(10.0, HaversineMeters(prevLat, prevLng, stop.DeliveryLat, stop.DeliveryLng) * 1.25);
+            cumulativeMeters += legMeters;
+            legDistances.Add(cumulativeMeters);
+            prevLat = stop.DeliveryLat;
+            prevLng = stop.DeliveryLng;
+        }
+
         NextStopEtaDto? firstStop = null;
 
         for (int i = 0; i < pendingStops.Count; i++)
         {
             var stop = pendingStops[i];
-            var legMeters = HaversineMeters(prevLat, prevLng, stop.DeliveryLat, stop.DeliveryLng) * 1.25;
-            cumulativeMeters += legMeters;
+            // Điểm dừng cuối cùng (hoặc khi chỉ có 1 điểm) dùng ĐÚNG tripBroadcastEtaUtc để Map & Lịch biểu khớp 100%!
+            var etaAtStop = i == pendingStops.Count - 1
+                ? tripBroadcastEtaUtc
+                : pingTimeUtc.AddSeconds(Math.Ceiling(totalSpanSeconds * (legDistances[i] / Math.Max(1.0, cumulativeMeters))));
 
-            var etaAtStop = pingTimeUtc.AddSeconds(Math.Ceiling(cumulativeMeters / speedMps));
             stop.EstimatedArrivalAtStopUtc = etaAtStop;
 
             if (i == 0)
@@ -483,13 +496,10 @@ public class LiveEtaService(
                     DeliveryAddress = stop.DeliveryAddress,
                     DeliveryLat = stop.DeliveryLat,
                     DeliveryLng = stop.DeliveryLng,
-                    RemainingDistanceMeters = Math.Round(legMeters, 1),
+                    RemainingDistanceMeters = Math.Round(legDistances[0], 1),
                     EstimatedArrivalUtc = etaAtStop
                 };
             }
-
-            prevLat = stop.DeliveryLat;
-            prevLng = stop.DeliveryLng;
         }
 
         return firstStop;

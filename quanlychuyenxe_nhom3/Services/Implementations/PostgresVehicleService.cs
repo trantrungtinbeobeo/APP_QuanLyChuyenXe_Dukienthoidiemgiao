@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using quanlychuyenxe_nhom3.Data;
 using quanlychuyenxe_nhom3.DTOs.Common;
 using quanlychuyenxe_nhom3.DTOs.Vehicles;
+using quanlychuyenxe_nhom3.DTOs.Warehouse;
 using quanlychuyenxe_nhom3.Models.Entities;
 using quanlychuyenxe_nhom3.Models.Enums;
 using quanlychuyenxe_nhom3.Services.Interfaces;
@@ -54,6 +55,66 @@ public class PostgresVehicleService(AppDbContext db) : IVehicleService
         db.SaveChanges();
 
         return ServiceResult<VehicleResponse>.Ok(MapToResponse(vehicle), "Thêm xe tải thành công.");
+    }
+
+    public ServiceResult<VehicleResponse> Update(int id, UpdateVehicleRequest request)
+    {
+        var vehicle = db.Vehicles.FirstOrDefault(v => v.Id == id);
+        if (vehicle is null)
+        {
+            return ServiceResult<VehicleResponse>.NotFound($"Không tìm thấy xe tải có mã {id}.");
+        }
+
+        var normalizedPlate = request.LicensePlate.Trim().ToUpperInvariant();
+        if (db.Vehicles.Any(v => v.Id != id && v.LicensePlate.ToUpper() == normalizedPlate))
+        {
+            return ServiceResult<VehicleResponse>.Conflict($"Biển số '{normalizedPlate}' đã tồn tại ở xe khác.");
+        }
+
+        vehicle.LicensePlate = normalizedPlate;
+        vehicle.VehicleType = request.VehicleType.Trim();
+        vehicle.PayloadCapacityTons = request.PayloadCapacityTons;
+        vehicle.BotVehicleGroup = InferBotGroup(request.PayloadCapacityTons);
+        vehicle.RequiredLicenseClass = InferRequiredLicense(request.PayloadCapacityTons);
+        vehicle.FuelNormPer100Km = request.FuelNormPer100Km;
+        vehicle.FuelType = request.FuelType;
+        vehicle.Status = request.Status;
+
+        db.SaveChanges();
+        return ServiceResult<VehicleResponse>.Ok(MapToResponse(vehicle), "Cập nhật thông tin xe tải thành công.");
+    }
+
+    public ServiceResult<string> Delete(int id)
+    {
+        var vehicle = db.Vehicles.FirstOrDefault(v => v.Id == id);
+        if (vehicle is null)
+        {
+            return ServiceResult<string>.NotFound($"Không tìm thấy xe tải có mã {id}.");
+        }
+
+        var hasRunningTrip = db.TripAssignments
+            .AsNoTracking()
+            .Where(a => a.IsActive && a.VehicleId == id)
+            .Join(db.Trips.AsNoTracking(), a => a.TripId, t => t.Id, (a, t) => t.Status)
+            .Any(s => s == TripStatus.InProgress);
+
+        if (hasRunningTrip)
+        {
+            return ServiceResult<string>.Conflict($"Xe '{vehicle.LicensePlate}' đang chạy giao hàng, không thể xóa.");
+        }
+
+        var assigns = db.TripAssignments.Where(a => a.VehicleId == id).ToList();
+        if (assigns.Count > 0) db.TripAssignments.RemoveRange(assigns);
+
+        var tolls = db.TollRecords.Where(r => r.VehicleId == id).ToList();
+        if (tolls.Count > 0) db.TollRecords.RemoveRange(tolls);
+
+        var fuels = db.FuelExpenses.Where(f => f.VehicleId == id).ToList();
+        if (fuels.Count > 0) db.FuelExpenses.RemoveRange(fuels);
+
+        db.Vehicles.Remove(vehicle);
+        db.SaveChanges();
+        return ServiceResult<string>.Ok("OK", $"Đã xóa xe '{vehicle.LicensePlate}'.");
     }
 
     public ServiceResult<VehicleResponse> UpdateStatus(int id, VehicleStatus status)

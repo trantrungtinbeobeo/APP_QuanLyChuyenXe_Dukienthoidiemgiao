@@ -3,6 +3,7 @@ using quanlychuyenxe_nhom3.Data;
 using quanlychuyenxe_nhom3.DTOs.Common;
 using quanlychuyenxe_nhom3.DTOs.Routes;
 using quanlychuyenxe_nhom3.DTOs.Trips;
+using quanlychuyenxe_nhom3.DTOs.Warehouse;
 using quanlychuyenxe_nhom3.Models.Entities;
 using quanlychuyenxe_nhom3.Models.Enums;
 using quanlychuyenxe_nhom3.Services.Interfaces;
@@ -792,6 +793,72 @@ public class PostgresTripService(
 
         await db.SaveChangesAsync(cancellationToken);
         return ServiceResult<OrderResponse>.Ok(MapOrder(order), "Cập nhật trạng thái đơn hàng thành công.");
+    }
+
+    public async Task<ServiceResult<OrderResponse>> UpdateOrderAsync(
+        int orderId,
+        UpdateOrderRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var order = await db.ShipmentOrders
+            .Include(o => o.District)
+            .FirstOrDefaultAsync(o => o.Id == orderId, cancellationToken);
+
+        if (order is null)
+        {
+            return ServiceResult<OrderResponse>.NotFound($"Không tìm thấy đơn hàng có mã {orderId}.");
+        }
+
+        if (request.DistrictId.HasValue && request.DistrictId.Value != order.DistrictId)
+        {
+            var dist = await db.Districts.FirstOrDefaultAsync(d => d.Id == request.DistrictId.Value, cancellationToken);
+            if (dist is null)
+            {
+                return ServiceResult<OrderResponse>.NotFound($"Không tìm thấy Quận/Huyện mã {request.DistrictId.Value}.");
+            }
+            order.DistrictId = dist.Id;
+            order.District = dist;
+        }
+
+        order.CustomerName = request.CustomerName.Trim();
+        order.CustomerPhone = request.CustomerPhone.Trim();
+        order.DeliveryAddress = request.DeliveryAddress.Trim();
+        if (request.DeliveryLat.HasValue) order.DeliveryLat = request.DeliveryLat.Value;
+        if (request.DeliveryLng.HasValue) order.DeliveryLng = request.DeliveryLng.Value;
+        order.CargoDescription = request.CargoDescription.Trim();
+        order.CargoWeightKg = request.CargoWeightKg;
+        order.Status = request.Status;
+
+        if (request.Status == OrderStatus.Delivered && !order.DeliveredAt.HasValue)
+        {
+            order.DeliveredAt = DateTimeOffset.UtcNow;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return ServiceResult<OrderResponse>.Ok(MapOrder(order), $"Đã cập nhật đơn {order.OrderCode}.");
+    }
+
+    public async Task<ServiceResult<string>> DeleteOrderAsync(
+        int orderId,
+        CancellationToken cancellationToken = default)
+    {
+        var order = await db.ShipmentOrders.FirstOrDefaultAsync(o => o.Id == orderId, cancellationToken);
+        if (order is null)
+        {
+            return ServiceResult<string>.NotFound($"Không tìm thấy đơn hàng có mã {orderId}.");
+        }
+
+        var code = order.OrderCode;
+        var tripId = order.TripId;
+        db.ShipmentOrders.Remove(order);
+        await db.SaveChangesAsync(cancellationToken);
+
+        if (tripId.HasValue)
+        {
+            routingService.InvalidateTripMemoryCache(tripId.Value);
+        }
+
+        return ServiceResult<string>.Ok("OK", $"Đã xóa đơn hàng {code}.");
     }
 
     private async Task ApplyRouteEstimateToTripAndStopsAsync(

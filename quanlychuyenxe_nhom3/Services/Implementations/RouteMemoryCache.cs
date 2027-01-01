@@ -39,5 +39,10 @@ public sealed class RouteMemoryCache : IDisposable
 
     public void Remove(string key) => _cache.Remove(key);
 
+    /// <summary>
+    /// Xóa sạch toàn bộ cache tuyến đường đang lưu trong RAM (dùng khi bấm Về Kho / Reset đội xe).
+    /// </summary>
+    public void ClearAll() => _cache.Compact(1.0);
+
     public void Dispose() => _cache.Dispose();
 }

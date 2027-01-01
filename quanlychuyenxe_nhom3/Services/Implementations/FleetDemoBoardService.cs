@@ -300,6 +300,13 @@ public class FleetDemoBoardService(
         trip.LastBroadcastEtaUtc = null;
         trip.TrafficAdvisoryMessage = null;
         trip.LastDelayMinutes = 0;
+        // Xóa sạch cache tuyến cũ trước khi vẽ tuyến mới từ Kho hiện tại -> điểm giao thực tế
+        trip.CachedPolylineJson = null;
+        trip.BaseDistanceMeters = null;
+        trip.BaseDurationSeconds = null;
+        trip.RouteCachedAtUtc = null;
+        trip.RouteRerouteCount = 0;
+        routingService.InvalidateTripMemoryCache(trip.Id);
 
         // Xóa log GPS cũ của chuyến này để xe bắt đầu chạy lại đúng từ vị trí Kho
         var oldLogs = await db.TripGpsLogs.Where(g => g.TripId == trip.Id).ToListAsync(cancellationToken);
@@ -778,71 +785,87 @@ public class FleetDemoBoardService(
             .Where(a => a.DriverId == driverId && a.IsActive)
             .ToListAsync(cancellationToken);
 
-        var tripIds = activeAssigns.Select(a => a.TripId).ToList();
-        var runningTrips = await db.Trips
+        var tripIds = activeAssigns.Select(a => a.TripId).Distinct().ToList();
+        var driverTrips = await db.Trips
+            .Include(t => t.PrimaryDistrict)
             .Include(t => t.Orders)
-            .Where(t => tripIds.Contains(t.Id) && t.Status == TripStatus.InProgress)
+                .ThenInclude(o => o.District)
+            .Where(t => tripIds.Contains(t.Id) && t.Status != TripStatus.Cancelled)
             .ToListAsync(cancellationToken);
 
-        foreach (var trip in runningTrips)
+        var districtsByCode = await db.Districts.ToDictionaryAsync(
+            d => d.Code,
+            StringComparer.OrdinalIgnoreCase,
+            cancellationToken);
+
+        foreach (var trip in driverTrips)
         {
-            trip.Status = TripStatus.Scheduled;
-            trip.ActualDepartureTime = null;
-            trip.SmoothedSpeedKmh = null;
-            trip.LastBroadcastEtaUtc = null;
-            trip.TrafficAdvisoryMessage = null;
-            trip.LastDelayMinutes = 0;
+            await ResetSingleTripAndClearAllCachesAsync(trip, districtsByCode, cancellationToken);
+        }
 
-            foreach (var o in trip.Orders.Where(o => o.Status != OrderStatus.Failed))
-            {
-                o.Status = OrderStatus.Assigned;
-                o.DeliveredAt = null;
-            }
+        // Xóa sạch RAM cache tuyến đường & tắt vùng kẹt động nếu đang bật
+        routingService.ClearAllMemoryCache();
 
-            var logs = await db.TripGpsLogs.Where(g => g.TripId == trip.Id).ToListAsync(cancellationToken);
-            if (logs.Count > 0) db.TripGpsLogs.RemoveRange(logs);
-            routingService.InvalidateTripMemoryCache(trip.Id);
+        var simChanged = false;
+        var dynamicJam = await db.CongestionZones
+            .FirstOrDefaultAsync(z => z.Code == DynamicJamZoneCode && z.IsActive, cancellationToken);
+        if (dynamicJam is not null)
+        {
+            dynamicJam.IsActive = false;
+            dynamicJam.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            simChanged = true;
         }
 
         var driver = await db.Drivers.FirstOrDefaultAsync(d => d.Id == driverId, cancellationToken);
         if (driver is not null) driver.Status = DriverStatus.Available;
 
+        var vehicleIds = activeAssigns.Select(a => a.VehicleId).Distinct().ToList();
+        var driverVehicles = await db.Vehicles.Where(v => vehicleIds.Contains(v.Id)).ToListAsync(cancellationToken);
+        foreach (var v in driverVehicles) v.Status = VehicleStatus.Available;
+
         await db.SaveChangesAsync(cancellationToken);
 
+        // Phát sự kiện cập nhật trạng thái xe về Kho TRƯỚC khi phát simulation state để không bao giờ kích hoạt vẽ lại tuyến cũ!
         await hubContext.Clients.All.SendAsync(
             ReceiveDriverOrdersUpdatedEvent,
             new { driverId, action = "RESET_TO_DEPOT" },
             cancellationToken);
+        await hubContext.Clients.All.SendAsync(
+            "ReceiveScheduleUpdated",
+            new { driverId, action = "RESET_TO_DEPOT" },
+            cancellationToken);
 
-        return ServiceResult<string>.Ok("OK", "Đã đưa xe về trạng thái chờ tại Kho.");
+        if (simChanged)
+        {
+            var simState = await simulationService.GetStateAsync(cancellationToken);
+            await hubContext.Clients.All.SendAsync(TrackingHub.ReceiveSimulationChangedEvent, simState, cancellationToken);
+        }
+
+        return ServiceResult<string>.Ok("OK", "Đã đưa xe về Kho, xóa sạch cache tuyến cũ & điểm ghim trước đó.");
     }
 
     public async Task<ServiceResult<string>> ResetAllFleetToDepotAsync(
         CancellationToken cancellationToken = default)
     {
         var trips = await db.Trips
+            .Include(t => t.PrimaryDistrict)
             .Include(t => t.Orders)
+                .ThenInclude(o => o.District)
             .Where(t => t.Status != TripStatus.Cancelled)
             .ToListAsync(cancellationToken);
 
+        var districtsByCode = await db.Districts.ToDictionaryAsync(
+            d => d.Code,
+            StringComparer.OrdinalIgnoreCase,
+            cancellationToken);
+
         foreach (var trip in trips)
         {
-            trip.Status = TripStatus.Scheduled;
-            trip.ActualDepartureTime = null;
-            trip.ActualArrivalTime = null;
-            trip.SmoothedSpeedKmh = null;
-            trip.LastBroadcastEtaUtc = null;
-            trip.TrafficAdvisoryMessage = null;
-            trip.LastDelayMinutes = 0;
-
-            foreach (var o in trip.Orders.Where(o => o.Status != OrderStatus.Failed))
-            {
-                o.Status = OrderStatus.Assigned;
-                o.DeliveredAt = null;
-            }
-
-            routingService.InvalidateTripMemoryCache(trip.Id);
+            await ResetSingleTripAndClearAllCachesAsync(trip, districtsByCode, cancellationToken);
         }
+
+        // Xóa sạch toàn bộ RAM cache tuyến đường (Lớp 1)
+        routingService.ClearAllMemoryCache();
 
         var allLogs = await db.TripGpsLogs.ToListAsync(cancellationToken);
         if (allLogs.Count > 0) db.TripGpsLogs.RemoveRange(allLogs);
@@ -854,19 +877,150 @@ public class FleetDemoBoardService(
         foreach (var v in allVehicles) v.Status = VehicleStatus.Available;
 
         var activeZones = await db.CongestionZones.Where(z => z.IsActive).ToListAsync(cancellationToken);
-        foreach (var z in activeZones) z.IsActive = false;
+        foreach (var z in activeZones)
+        {
+            z.IsActive = false;
+            z.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        }
 
         var simConfig = await db.SimulationConfigs.OrderBy(c => c.Id).FirstOrDefaultAsync(cancellationToken);
         if (simConfig is not null) simConfig.IsPeakHour = false;
 
         await db.SaveChangesAsync(cancellationToken);
 
+        // Phát sự kiện đưa 4 xe về Kho TRƯỚC khi cập nhật simulation state để tránh race-condition tự vẽ lại tuyến
         await hubContext.Clients.All.SendAsync(
             ReceiveDriverOrdersUpdatedEvent,
             new { action = "RESET_ALL_TO_DEPOT" },
             cancellationToken);
+        await hubContext.Clients.All.SendAsync(
+            "ReceiveScheduleUpdated",
+            new { action = "RESET_ALL_TO_DEPOT" },
+            cancellationToken);
 
-        return ServiceResult<string>.Ok("OK", "Đã đưa toàn bộ 4 xe về trạng thái đứng chờ tại Kho.");
+        var simState = await simulationService.GetStateAsync(cancellationToken);
+        await hubContext.Clients.All.SendAsync(TrackingHub.ReceiveSimulationChangedEvent, simState, cancellationToken);
+
+        return ServiceResult<string>.Ok("OK", "Đã đưa toàn bộ 4 xe về Kho, xóa sạch cache tuyến cũ & điểm ghim trước đó.");
+    }
+
+    private async Task ResetSingleTripAndClearAllCachesAsync(
+        Trip trip,
+        Dictionary<string, District> districtsByCode,
+        CancellationToken cancellationToken)
+    {
+        // 1. Xóa sạch GPS log cũ của chuyến
+        var logs = await db.TripGpsLogs.Where(g => g.TripId == trip.Id).ToListAsync(cancellationToken);
+        if (logs.Count > 0) db.TripGpsLogs.RemoveRange(logs);
+
+        // 2. Xóa sạch Cache tuyến đường cả Lớp 1 (RAM) và Lớp 2 (PostgreSQL)
+        routingService.InvalidateTripMemoryCache(trip.Id);
+        trip.CachedPolylineJson = null;
+        trip.BaseDistanceMeters = null;
+        trip.BaseDurationSeconds = null;
+        trip.RouteProvider = null;
+        trip.RouteCachedAtUtc = null;
+        trip.RouteRerouteCount = 0;
+
+        // 3. Đặt lại trạng thái chuyến & xóa thông số Live ETA cũ
+        trip.Status = TripStatus.Scheduled;
+        trip.ActualDepartureTime = null;
+        trip.ActualArrivalTime = null;
+        trip.SmoothedSpeedKmh = null;
+        trip.LastBroadcastEtaUtc = null;
+        trip.TrafficAdvisoryMessage = null;
+        trip.LastDelayMinutes = 0;
+
+        // 4. Dọn sạch điểm ghim tạm (ORD-PIN-*) hoặc khôi phục đơn thật từng bị ghi đè "(Điểm ghim)" về đúng chi nhánh gốc
+        var ordersToRemove = new List<ShipmentOrder>();
+        foreach (var o in trip.Orders.Where(o => o.Status != OrderStatus.Failed).ToList())
+        {
+            if (o.OrderCode.StartsWith("ORD-PIN-", StringComparison.OrdinalIgnoreCase))
+            {
+                ordersToRemove.Add(o);
+                continue;
+            }
+
+            var wasPinnedOverride =
+                (o.CustomerName?.Contains("(Điểm ghim)", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (o.DeliveryAddress?.Contains("Điểm giao ghim", StringComparison.OrdinalIgnoreCase) ?? false);
+
+            if (wasPinnedOverride)
+            {
+                var branch = ResolveOriginalBranchForOrder(o, trip);
+                if (branch is not null)
+                {
+                    o.CustomerName = branch.BranchTitle;
+                    o.DeliveryAddress = branch.Address;
+                    o.DeliveryLat = branch.Lat;
+                    o.DeliveryLng = branch.Lng;
+                    if (districtsByCode.TryGetValue(branch.Code, out var origDistrict))
+                    {
+                        o.DistrictId = origDistrict.Id;
+                        o.District = origDistrict;
+                    }
+                }
+            }
+
+            o.Status = OrderStatus.Assigned;
+            o.DeliveredAt = null;
+            o.EstimatedArrivalAtStopUtc = null;
+        }
+
+        if (ordersToRemove.Count > 0)
+        {
+            db.ShipmentOrders.RemoveRange(ordersToRemove);
+            foreach (var rem in ordersToRemove)
+            {
+                trip.Orders.Remove(rem);
+            }
+        }
+
+        // Nếu chuyến này là chuyến tạm tạo riêng cho điểm ghim (TR-PIN-*) và không còn đơn thật nào -> xóa luôn chuyến tạm
+        if (trip.TripCode.StartsWith("TR-PIN-", StringComparison.OrdinalIgnoreCase) &&
+            !trip.Orders.Any(o => o.Status != OrderStatus.Failed))
+        {
+            var assigns = await db.TripAssignments.Where(a => a.TripId == trip.Id).ToListAsync(cancellationToken);
+            if (assigns.Count > 0) db.TripAssignments.RemoveRange(assigns);
+            db.Trips.Remove(trip);
+            return;
+        }
+
+        // 5. Cập nhật lại điểm đích trên Trip khớp với đơn thật (không còn dính tọa độ điểm ghim cũ!)
+        var firstRealOrder = trip.Orders
+            .Where(o => o.Status != OrderStatus.Failed)
+            .OrderBy(o => o.StopSequence ?? int.MaxValue)
+            .ThenBy(o => o.Id)
+            .FirstOrDefault();
+
+        if (firstRealOrder is not null)
+        {
+            trip.DestinationAddress = firstRealOrder.DeliveryAddress;
+            trip.DestinationLat = firstRealOrder.DeliveryLat;
+            trip.DestinationLng = firstRealOrder.DeliveryLng;
+            trip.PrimaryDistrictId = firstRealOrder.DistrictId;
+            trip.SelectedRouteName = $"Kho Tổng → {firstRealOrder.CustomerName}";
+        }
+    }
+
+    private static BranchOptionDto? ResolveOriginalBranchForOrder(ShipmentOrder order, Trip trip)
+    {
+        var code = order.OrderCode ?? string.Empty;
+        if (code.Contains("-Q12-", StringComparison.OrdinalIgnoreCase))
+            return FixedBranches.FirstOrDefault(b => b.Code == "Q12");
+        if (code.Contains("-Q9-", StringComparison.OrdinalIgnoreCase))
+            return FixedBranches.FirstOrDefault(b => b.Code == "Q9");
+        if (code.Contains("-Q1-", StringComparison.OrdinalIgnoreCase))
+            return FixedBranches.FirstOrDefault(b => b.Code == "Q1");
+
+        var districtCode = order.District?.Code ?? trip.PrimaryDistrict?.Code;
+        if (!string.IsNullOrWhiteSpace(districtCode))
+        {
+            var matched = FixedBranches.FirstOrDefault(b => b.Code.Equals(districtCode, StringComparison.OrdinalIgnoreCase));
+            if (matched is not null) return matched;
+        }
+
+        return FixedBranches[0];
     }
 
     private static List<ShipmentOrder> OrderByNearestFromDepot(

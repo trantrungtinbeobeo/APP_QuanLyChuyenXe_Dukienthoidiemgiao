@@ -124,16 +124,16 @@ public class OsrmRoutingService(
         trip.BaseDistanceMeters = Math.Round(freshRoute.TotalDistanceMeters, 1);
         trip.BaseDurationSeconds = freshRoute.BaseDurationSeconds;
         trip.RouteProvider = freshRoute.Provider;
+        if (forceReroute && trip.RouteCachedAtUtc.HasValue)
+        {
+            trip.RouteRerouteCount += 1;
+        }
+
         trip.RouteCachedAtUtc = freshRoute.CachedAtUtc;
         trip.PlannedDistanceKm = Math.Round((decimal)(freshRoute.TotalDistanceMeters / 1000.0), 2, MidpointRounding.AwayFromZero);
         trip.EtaSource = freshRoute.Provider == "OSRM"
             ? EtaCalculationSource.OsrmLive
             : EtaCalculationSource.OfflinePeakHourFallback;
-
-        if (forceReroute)
-        {
-            trip.RouteRerouteCount += 1;
-        }
 
         await db.SaveChangesAsync(cancellationToken);
 
@@ -222,6 +222,8 @@ public class OsrmRoutingService(
     }
 
     public void InvalidateTripMemoryCache(int tripId) => memoryCache.Remove(BuildTripCacheKey(tripId));
+
+    public void ClearAllMemoryCache() => memoryCache.ClearAll();
 
     public async Task<SnappedPointDto> SnapToNearestRoadAsync(
         double lat,

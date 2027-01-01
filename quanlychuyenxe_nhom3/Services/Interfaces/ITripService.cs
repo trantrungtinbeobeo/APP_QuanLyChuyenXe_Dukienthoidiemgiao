@@ -1,5 +1,6 @@
 using quanlychuyenxe_nhom3.DTOs.Common;
 using quanlychuyenxe_nhom3.DTOs.Trips;
+using quanlychuyenxe_nhom3.DTOs.Warehouse;
 using quanlychuyenxe_nhom3.Models.Enums;
 
 namespace quanlychuyenxe_nhom3.Services.Interfaces;
@@ -66,5 +67,14 @@ public interface ITripService
     Task<ServiceResult<OrderResponse>> UpdateOrderStatusAsync(
         int orderId,
         OrderStatus status,
+        CancellationToken cancellationToken = default);
+
+    Task<ServiceResult<OrderResponse>> UpdateOrderAsync(
+        int orderId,
+        UpdateOrderRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<ServiceResult<string>> DeleteOrderAsync(
+        int orderId,
         CancellationToken cancellationToken = default);
 }

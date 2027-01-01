@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using quanlychuyenxe_nhom3.Data;
 using quanlychuyenxe_nhom3.DTOs.Common;
 using quanlychuyenxe_nhom3.DTOs.Drivers;
+using quanlychuyenxe_nhom3.DTOs.Warehouse;
 using quanlychuyenxe_nhom3.Models.Entities;
 using quanlychuyenxe_nhom3.Models.Enums;
 using quanlychuyenxe_nhom3.Services.Interfaces;
@@ -58,6 +59,61 @@ public class PostgresDriverService(AppDbContext db) : IDriverService
         db.SaveChanges();
 
         return ServiceResult<DriverResponse>.Ok(MapToResponse(driver), "Thêm tài xế thành công.");
+    }
+
+    public ServiceResult<DriverResponse> Update(int id, UpdateDriverRequest request)
+    {
+        var driver = db.Drivers.FirstOrDefault(d => d.Id == id);
+        if (driver is null)
+        {
+            return ServiceResult<DriverResponse>.NotFound($"Không tìm thấy tài xế có mã {id}.");
+        }
+
+        var normalizedLicense = request.LicenseNumber.Trim().ToUpperInvariant();
+        if (db.Drivers.Any(d => d.Id != id && d.LicenseNumber.ToUpper() == normalizedLicense))
+        {
+            return ServiceResult<DriverResponse>.Conflict($"Số GPLX '{normalizedLicense}' đã thuộc tài xế khác.");
+        }
+
+        driver.FullName = request.FullName.Trim();
+        driver.Phone = request.Phone.Trim();
+        driver.LicenseNumber = normalizedLicense;
+        driver.LicenseClass = request.LicenseClass;
+        driver.LicenseExpiryDate = request.LicenseExpiryDate;
+        driver.Status = request.Status;
+
+        db.SaveChanges();
+        return ServiceResult<DriverResponse>.Ok(MapToResponse(driver), "Cập nhật thông tin tài xế thành công.");
+    }
+
+    public ServiceResult<string> Delete(int id)
+    {
+        var driver = db.Drivers.FirstOrDefault(d => d.Id == id);
+        if (driver is null)
+        {
+            return ServiceResult<string>.NotFound($"Không tìm thấy tài xế có mã {id}.");
+        }
+
+        var hasRunningTrip = db.TripAssignments
+            .AsNoTracking()
+            .Where(a => a.IsActive && a.DriverId == id)
+            .Join(db.Trips.AsNoTracking(), a => a.TripId, t => t.Id, (a, t) => t.Status)
+            .Any(s => s == TripStatus.InProgress);
+
+        if (hasRunningTrip)
+        {
+            return ServiceResult<string>.Conflict($"Tài xế '{driver.FullName}' đang có chuyến chạy thực tế, không thể xóa.");
+        }
+
+        var relatedAssigns = db.TripAssignments.Where(a => a.DriverId == id).ToList();
+        if (relatedAssigns.Count > 0)
+        {
+            db.TripAssignments.RemoveRange(relatedAssigns);
+        }
+
+        db.Drivers.Remove(driver);
+        db.SaveChanges();
+        return ServiceResult<string>.Ok("OK", $"Đã xóa tài xế '{driver.FullName}'.");
     }
 
     public ServiceResult<DriverResponse> UpdateStatus(int id, DriverStatus status)

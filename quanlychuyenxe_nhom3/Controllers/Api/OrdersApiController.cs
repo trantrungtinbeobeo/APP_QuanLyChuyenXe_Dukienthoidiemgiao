@@ -1,16 +1,19 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using quanlychuyenxe_nhom3.DTOs.Trips;
+using quanlychuyenxe_nhom3.DTOs.Warehouse;
+using quanlychuyenxe_nhom3.Hubs;
 using quanlychuyenxe_nhom3.Models.Enums;
+using quanlychuyenxe_nhom3.Services.Implementations;
 using quanlychuyenxe_nhom3.Services.Interfaces;
 
 namespace quanlychuyenxe_nhom3.Controllers.Api;
 
 [Route("api/orders")]
-public class OrdersApiController(ITripService tripService) : ApiControllerBase
+public class OrdersApiController(
+    ITripService tripService,
+    IHubContext<TrackingHub> hubContext) : ApiControllerBase
 {
-    /// <summary>
-    /// Danh sách Quận/Huyện kèm số đơn nguyên liệu cà phê đang chờ gom (Pending) để Web Admin lọc theo khu vực.
-    /// </summary>
     [HttpGet("districts")]
     public async Task<IActionResult> GetDistricts(CancellationToken cancellationToken)
     {
@@ -18,9 +21,6 @@ public class OrdersApiController(ITripService tripService) : ApiControllerBase
         return Ok(new { success = true, count = districts.Count, data = districts });
     }
 
-    /// <summary>
-    /// Lọc đơn hàng theo chuyến, trạng thái, quận/huyện (districtId), hướng tuyến (directionZone) hoặc đơn chưa gom chuyến.
-    /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetAll(
         [FromQuery] int? tripId,
@@ -34,9 +34,6 @@ public class OrdersApiController(ITripService tripService) : ApiControllerBase
         return Ok(new { success = true, count = orders.Count, data = orders });
     }
 
-    /// <summary>
-    /// Lấy danh sách đơn hàng thuộc các chuyến được phân công cho một tài xế cụ thể.
-    /// </summary>
     [HttpGet("driver/{driverId:int}")]
     public async Task<IActionResult> GetByDriver(
         int driverId,
@@ -51,12 +48,50 @@ public class OrdersApiController(ITripService tripService) : ApiControllerBase
     public async Task<IActionResult> Create(
         [FromBody] CreateOrderRequest request,
         CancellationToken cancellationToken)
-        => FromServiceResult(await tripService.CreateOrderAsync(request, cancellationToken), isCreated: true);
+    {
+        var res = await tripService.CreateOrderAsync(request, cancellationToken);
+        if (res.IsSuccess)
+            await NotifyOrderChangedAsync(cancellationToken);
+        return FromServiceResult(res, isCreated: true);
+    }
+
+    [HttpPut("{id:int}")]
+    public async Task<IActionResult> Update(
+        int id,
+        [FromBody] UpdateOrderRequest request,
+        CancellationToken cancellationToken)
+    {
+        var res = await tripService.UpdateOrderAsync(id, request, cancellationToken);
+        if (res.IsSuccess)
+            await NotifyOrderChangedAsync(cancellationToken);
+        return FromServiceResult(res);
+    }
 
     [HttpPatch("{id:int}/status")]
     public async Task<IActionResult> UpdateStatus(
         int id,
         [FromBody] UpdateOrderStatusRequest request,
         CancellationToken cancellationToken)
-        => FromServiceResult(await tripService.UpdateOrderStatusAsync(id, request.Status, cancellationToken));
+    {
+        var res = await tripService.UpdateOrderStatusAsync(id, request.Status, cancellationToken);
+        if (res.IsSuccess)
+            await NotifyOrderChangedAsync(cancellationToken);
+        return FromServiceResult(res);
+    }
+
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> Delete(
+        int id,
+        CancellationToken cancellationToken)
+    {
+        var res = await tripService.DeleteOrderAsync(id, cancellationToken);
+        if (res.IsSuccess)
+            await NotifyOrderChangedAsync(cancellationToken);
+        return FromServiceResult(res);
+    }
+
+    private Task NotifyOrderChangedAsync(CancellationToken cancellationToken) =>
+        Task.WhenAll(
+            hubContext.Clients.All.SendAsync(FleetDemoBoardService.ReceiveDriverOrdersUpdatedEvent, new { action = "ORDER_CHANGED" }, cancellationToken),
+            hubContext.Clients.All.SendAsync(WarehousePortalService.ReceiveScheduleUpdatedEvent, new { action = "ORDER_CHANGED" }, cancellationToken));
 }

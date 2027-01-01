@@ -39,6 +39,11 @@ public interface IRoutingService
     void InvalidateTripMemoryCache(int tripId);
 
     /// <summary>
+    /// Xóa sạch toàn bộ RAM cache tuyến đường (dùng khi bấm Về Kho / Reset để không bị dính tuyến cũ).
+    /// </summary>
+    void ClearAllMemoryCache();
+
+    /// <summary>
     /// Dùng OSRM Nearest Service để hút (snap) tọa độ GPS về đúng mặt đường bộ gần nhất và lấy tên đường thật.
     /// </summary>
     Task<SnappedPointDto> SnapToNearestRoadAsync(

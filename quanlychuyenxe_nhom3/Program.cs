@@ -15,18 +15,24 @@ builder.Services.AddControllers()
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
     });
 
-// Kho dữ liệu tạm In-Memory cho Tuần 1 (Tuần 2 sẽ thay bằng PostgreSQL DbContext)
-builder.Services.AddSingleton<InMemoryFleetStore>();
+// Mở CORS chuẩn cho Flutter App, Flutter Web và Web Admin (hỗ trợ cả SignalR ở Issue #2)
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("AllowFrontend", policy =>
+    {
+        policy
+            .SetIsOriginAllowed(_ => true)
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials();
+    });
+});
 
-// Tầng nghiệp vụ tách lớp (dùng chung cho cả REST API Mobile và MVC Views sau này)
-builder.Services.AddScoped<IVehicleService, InMemoryVehicleService>();
-builder.Services.AddScoped<IDriverService, InMemoryDriverService>();
-builder.Services.AddScoped<IEtaCalculationService, EtaCalculationService>();
-builder.Services.AddScoped<ITollService, InMemoryTollService>();
-builder.Services.AddScoped<IFuelExpenseService, InMemoryFuelExpenseService>();
-builder.Services.AddScoped<ITripService, InMemoryTripService>();
+// Cấu hình PostgreSQL (EF Core)
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 
-// Cấu hình PostgreSQL (EF Core), dịch vụ GPS và dịch vụ OSRM Routing + Cache 2 lớp
+// Cấu hình OSRM Routing miễn phí + Cache 2 lớp (RAM tự xóa theo TTL -> PostgreSQL)
 builder.Services.Configure<RoutingOptions>(builder.Configuration.GetSection(RoutingOptions.SectionName));
 builder.Services.AddSingleton<RouteMemoryCache>();
 builder.Services.AddHttpClient<IRoutingService, OsrmRoutingService>(client =>
@@ -34,16 +40,25 @@ builder.Services.AddHttpClient<IRoutingService, OsrmRoutingService>(client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd("QuanLyChuyenXeNhom3/1.0");
 });
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+// Các dịch vụ lõi 100% PostgreSQL (Tài xế, Xe, Chuyến, Đơn hàng nguyên liệu cà phê, Simulation Mode, GPS Tracking)
+builder.Services.AddScoped<IVehicleService, PostgresVehicleService>();
+builder.Services.AddScoped<IDriverService, PostgresDriverService>();
+builder.Services.AddScoped<ITripService, PostgresTripService>();
+builder.Services.AddScoped<ISimulationService, PostgresSimulationService>();
 builder.Services.AddScoped<ITripGpsService, PostgresTripGpsService>();
+
+// Các dịch vụ phụ trợ tính phí BOT / nhiên liệu / ETA offline
+builder.Services.AddSingleton<InMemoryFleetStore>();
+builder.Services.AddScoped<IEtaCalculationService, EtaCalculationService>();
+builder.Services.AddScoped<ITollService, InMemoryTollService>();
+builder.Services.AddScoped<IFuelExpenseService, InMemoryFuelExpenseService>();
 
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
-// Tự động seed dữ liệu mẫu TP.HCM an toàn khi PostgreSQL đã sẵn sàng (không làm sập app nếu chưa chạy migration)
+// Tự động seed dữ liệu mẫu chuỗi quán cà phê TP.HCM an toàn khi PostgreSQL đã sẵn sàng
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -58,6 +73,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+
+app.UseCors("AllowFrontend");
 
 app.UseStaticFiles();
 

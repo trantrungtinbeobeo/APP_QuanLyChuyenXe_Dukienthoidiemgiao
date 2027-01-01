@@ -6,8 +6,8 @@ using quanlychuyenxe_nhom3.Services;
 namespace quanlychuyenxe_nhom3.Data;
 
 /// <summary>
-/// Nạp dữ liệu mẫu an toàn (idempotent) vào PostgreSQL khi các bảng còn trống.
-/// Không làm sập ứng dụng nếu PostgreSQL chưa khởi chạy hoặc chưa áp dụng migration.
+/// Nạp dữ liệu mẫu an toàn (idempotent) vào PostgreSQL cho bài toán
+/// giao nguyên liệu & vật tư chuỗi quán cà phê theo từng chi nhánh/quận tại TP.HCM.
 /// </summary>
 public static class DbSeeder
 {
@@ -23,6 +23,7 @@ public static class DbSeeder
 
             await SeedDistrictsIfEmptyAsync(db, logger, cancellationToken);
             await SeedSimulationAndCongestionZonesIfEmptyAsync(db, logger, cancellationToken);
+            await SeedTrafficPeakRulesIfEmptyAsync(db, cancellationToken);
             await SeedDriversAndVehiclesIfEmptyAsync(db, logger, cancellationToken);
             await SeedTripsAndOrdersIfEmptyAsync(db, logger, cancellationToken);
             await SeedTrip1GpsLogsIfEmptyAsync(db, logger, cancellationToken);
@@ -97,7 +98,7 @@ public static class DbSeeder
                 Severity = CongestionSeverity.Heavy,
                 CongestionSpeedKmh = 8.0,
                 IsActive = false,
-                Description = "Nút giao cửa ngõ phía Đông thường ùn tắc nặng do xe container ra vào Cát Lái và cao tốc Long Thành.",
+                Description = "Nút giao cửa ngõ phía Đông thường ùn tắc nặng giờ cao điểm.",
                 UpdatedAtUtc = nowUtc
             },
             new CongestionZone
@@ -111,7 +112,7 @@ public static class DbSeeder
                 Severity = CongestionSeverity.Heavy,
                 CongestionSpeedKmh = 9.0,
                 IsActive = false,
-                Description = "Điểm nghẽn cổ chai dẫn vào Cảng Cát Lái.",
+                Description = "Điểm nghẽn cổ chai tuyến Đồng Văn Cống - Nguyễn Thị Định.",
                 UpdatedAtUtc = nowUtc
             },
             new CongestionZone
@@ -125,7 +126,7 @@ public static class DbSeeder
                 Severity = CongestionSeverity.Moderate,
                 CongestionSpeedKmh = 14.0,
                 IsActive = false,
-                Description = "Nút giao đông xe vào giờ cao điểm sáng/chiều kết nối Bình Thạnh - Quận 1.",
+                Description = "Nút giao đông xe vào giờ cao điểm nối Bình Thạnh - Quận 1.",
                 UpdatedAtUtc = nowUtc
             },
             new CongestionZone
@@ -153,13 +154,52 @@ public static class DbSeeder
                 Severity = CongestionSeverity.Moderate,
                 CongestionSpeedKmh = 13.0,
                 IsActive = false,
-                Description = "Vòng xoay trung tâm Quận 3 - Quận 10 mật độ xe máy dày đặc.",
+                Description = "Vòng xoay trung tâm Quận 3 mật độ xe máy dày đặc.",
                 UpdatedAtUtc = nowUtc
             }
         );
 
         await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("DbSeeder đã nạp sẵn cấu hình Simulation Mode và 5 điểm đen ùn tắc TP.HCM.");
+    }
+
+    private static async Task SeedTrafficPeakRulesIfEmptyAsync(
+        AppDbContext db,
+        CancellationToken cancellationToken)
+    {
+        if (await db.TrafficPeakRules.AnyAsync(cancellationToken))
+        {
+            return;
+        }
+
+        db.TrafficPeakRules.AddRange(
+            new TrafficPeakRule
+            {
+                Name = "Cao điểm sáng",
+                StartTime = new TimeOnly(6, 30),
+                EndTime = new TimeOnly(9, 0),
+                CongestionMultiplier = 1.45m,
+                Description = "Khung giờ giao nguyên liệu đầu ngày cho các quán cà phê tại cửa ngõ TP.HCM."
+            },
+            new TrafficPeakRule
+            {
+                Name = "Đông xe buổi trưa",
+                StartTime = new TimeOnly(11, 30),
+                EndTime = new TimeOnly(13, 0),
+                CongestionMultiplier = 1.15m,
+                Description = "Lưu lượng xe tăng nhẹ khu vực văn phòng Quận 1, Quận 3."
+            },
+            new TrafficPeakRule
+            {
+                Name = "Cao điểm chiều",
+                StartTime = new TimeOnly(16, 30),
+                EndTime = new TimeOnly(19, 30),
+                CongestionMultiplier = 1.55m,
+                Description = "Ùn tắc nặng tại Xa lộ Hà Nội, Hàng Xanh và các trục trung tâm."
+            }
+        );
+
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     private static async Task SeedDriversAndVehiclesIfEmptyAsync(
@@ -212,8 +252,8 @@ public static class DbSeeder
                 new Vehicle
                 {
                     LicensePlate = "51C-456.78",
-                    VehicleType = "Xe tải thùng kín Hyundai Mighty 1.9T",
-                    PayloadCapacityTons = 1.9m,
+                    VehicleType = "Xe tải lạnh Hyundai Porter 1.5T (chở sữa & nguyên liệu)",
+                    PayloadCapacityTons = 1.5m,
                     BotVehicleGroup = BotVehicleGroup.Group1_Under2Tons,
                     RequiredLicenseClass = LicenseClass.B2,
                     FuelNormPer100Km = 10.5m,
@@ -224,11 +264,11 @@ public static class DbSeeder
                 new Vehicle
                 {
                     LicensePlate = "51D-889.12",
-                    VehicleType = "Xe tải Isuzu NQR 5 tấn",
-                    PayloadCapacityTons = 5.0m,
-                    BotVehicleGroup = BotVehicleGroup.Group3_From4To10Tons,
-                    RequiredLicenseClass = LicenseClass.C,
-                    FuelNormPer100Km = 16.0m,
+                    VehicleType = "Xe tải thùng kín Isuzu QKR 2.4T (giao nội thành)",
+                    PayloadCapacityTons = 2.4m,
+                    BotVehicleGroup = BotVehicleGroup.Group2_From2To4Tons,
+                    RequiredLicenseClass = LicenseClass.B2,
+                    FuelNormPer100Km = 12.0m,
                     FuelType = FuelType.Diesel,
                     Status = VehicleStatus.Available,
                     CreatedAt = nowUtc
@@ -236,7 +276,7 @@ public static class DbSeeder
                 new Vehicle
                 {
                     LicensePlate = "51C-702.34",
-                    VehicleType = "Xe tải van Suzuki Blind Van 0.75T (nội thành)",
+                    VehicleType = "Xe tải van Suzuki Blind Van 0.75T (giao hẻm/giờ cấm tải)",
                     PayloadCapacityTons = 0.75m,
                     BotVehicleGroup = BotVehicleGroup.Group1_Under2Tons,
                     RequiredLicenseClass = LicenseClass.B2,
@@ -272,10 +312,10 @@ public static class DbSeeder
             {
                 TripCode = "TR-HCM-001",
                 PrimaryDistrictId = RequireDistrict("TD"),
-                OriginAddress = "Kho Tổng Thủ Đức, Xa lộ Hà Nội, TP. Thủ Đức, TP.HCM",
+                OriginAddress = "Kho Tổng Nguyên Liệu Cà Phê Thủ Đức, Xa lộ Hà Nội, TP. Thủ Đức, TP.HCM",
                 OriginLat = 10.8491,
                 OriginLng = 106.7717,
-                DestinationAddress = "Cảng Cát Lái, Đường Nguyễn Thị Định, TP. Thủ Đức, TP.HCM",
+                DestinationAddress = "Quán Cà Phê Highlands - Chi nhánh Cát Lái, TP. Thủ Đức, TP.HCM",
                 DestinationLat = 10.7662,
                 DestinationLng = 106.7876,
                 PlannedDepartureTime = nowUtc.AddMinutes(-24),
@@ -287,7 +327,7 @@ public static class DbSeeder
                 EtaSource = EtaCalculationSource.OfflinePeakHourFallback,
                 SelectedRouteName = "Xa lộ Hà Nội - Mai Chí Thọ - Đồng Văn Cống",
                 Status = TripStatus.InProgress,
-                Notes = "Chuyến mẫu nội thành TP.HCM gom 2 điểm dừng hướng Cát Lái",
+                Notes = "Chuyến giao nguyên liệu pha chế sáng cho 2 chi nhánh cà phê khu vực TP. Thủ Đức",
                 CreatedAt = nowUtc.AddHours(-1)
             };
 
@@ -295,10 +335,10 @@ public static class DbSeeder
             {
                 TripCode = "TR-HCM-002",
                 PrimaryDistrictId = RequireDistrict("Q3"),
-                OriginAddress = "Kho Trung Chuyển Bình Tân, Đường Kinh Dương Vương, TP.HCM",
+                OriginAddress = "Kho Rang Xay Trung Chuyển Bình Tân, Kinh Dương Vương, TP.HCM",
                 OriginLat = 10.7652,
                 OriginLng = 106.6038,
-                DestinationAddress = "Chi nhánh Cà phê Võ Văn Tần, Quận 3, TP.HCM",
+                DestinationAddress = "Quán Cà Phê Phin Việt - Chi nhánh Võ Văn Tần, Quận 3, TP.HCM",
                 DestinationLat = 10.7758,
                 DestinationLng = 106.6889,
                 PlannedDepartureTime = nowUtc.AddHours(2),
@@ -309,7 +349,7 @@ public static class DbSeeder
                 EtaSource = EtaCalculationSource.OfflinePeakHourFallback,
                 SelectedRouteName = "Kinh Dương Vương - Hồng Bàng - Võ Văn Tần",
                 Status = TripStatus.Scheduled,
-                Notes = "Giao nguyên liệu cà phê bổ sung chi nhánh Quận 3",
+                Notes = "Giao bổ sung hạt Arabica, sữa thanh trùng & ly giấy cho chi nhánh Quận 3",
                 CreatedAt = nowUtc
             };
 
@@ -342,7 +382,7 @@ public static class DbSeeder
                 await db.SaveChangesAsync(cancellationToken);
             }
 
-            logger.LogInformation("DbSeeder đã nạp sẵn 2 chuyến xe mẫu TP.HCM vào PostgreSQL.");
+            logger.LogInformation("DbSeeder đã nạp sẵn 2 chuyến xe giao nguyên liệu cà phê tại TP.HCM.");
         }
 
         if (await db.ShipmentOrders.AnyAsync(cancellationToken))
@@ -355,35 +395,35 @@ public static class DbSeeder
             // 2 đơn đã gom vào chuyến TR-HCM-001 theo StopSequence 1 -> 2
             new()
             {
-                OrderCode = "ORD-HCM-001",
+                OrderCode = "ORD-CF-001",
                 TripId = trip1?.Id,
                 StopSequence = trip1 is not null ? 1 : null,
                 DistrictId = RequireDistrict("TD"),
                 WardCode = "AN_PHU",
-                CustomerName = "Siêu thị Mega Market An Phú",
+                CustomerName = "Quán Cà Phê Phin Việt - Chi nhánh An Phú",
                 CustomerPhone = "0903100001",
-                DeliveryAddress = "Khu đô thị An Phú - An Khánh, TP. Thủ Đức, TP.HCM",
+                DeliveryAddress = "18 Song Hành, P. An Phú, TP. Thủ Đức, TP.HCM",
                 DeliveryLat = 10.7995,
                 DeliveryLng = 106.7468,
-                CargoDescription = "Thùng hàng tiêu dùng nhanh (FMCG)",
-                CargoWeightKg = 420m,
+                CargoDescription = "30kg hạt Arabica rang vừa, 12 thùng sữa tươi thanh trùng, 5 thùng ly giấy 16oz",
+                CargoWeightKg = 240m,
                 Status = trip1 is not null ? OrderStatus.InTransit : OrderStatus.Pending,
                 CreatedAt = nowUtc.AddHours(-2)
             },
             new()
             {
-                OrderCode = "ORD-HCM-002",
+                OrderCode = "ORD-CF-002",
                 TripId = trip1?.Id,
                 StopSequence = trip1 is not null ? 2 : null,
                 DistrictId = RequireDistrict("TD"),
                 WardCode = "CAT_LAI",
-                CustomerName = "Kho Ngoại Quan Cảng Cát Lái",
+                CustomerName = "Quán Cà Phê Phin Việt - Chi nhánh Cát Lái",
                 CustomerPhone = "0903100002",
-                DeliveryAddress = "Đường Nguyễn Thị Định, Cảng Cát Lái, TP. Thủ Đức, TP.HCM",
+                DeliveryAddress = "889 Nguyễn Thị Định, P. Cát Lái, TP. Thủ Đức, TP.HCM",
                 DeliveryLat = 10.7662,
                 DeliveryLng = 106.7876,
-                CargoDescription = "Linh kiện điện tử đóng kiện gỗ",
-                CargoWeightKg = 680m,
+                CargoDescription = "25kg hạt Robusta Honey, 10 thùng sữa đặc có đường, 4 thùng syrup đào & đường đen",
+                CargoWeightKg = 210m,
                 Status = trip1 is not null ? OrderStatus.InTransit : OrderStatus.Pending,
                 CreatedAt = nowUtc.AddHours(-2)
             },
@@ -391,144 +431,144 @@ public static class DbSeeder
             // 1 đơn đã gom vào chuyến TR-HCM-002 theo StopSequence 1
             new()
             {
-                OrderCode = "ORD-HCM-003",
+                OrderCode = "ORD-CF-003",
                 TripId = trip2?.Id,
                 StopSequence = trip2 is not null ? 1 : null,
                 DistrictId = RequireDistrict("Q3"),
                 WardCode = "VO_THI_SAU",
-                CustomerName = "Chi nhánh Cà phê Võ Văn Tần",
+                CustomerName = "Quán Cà Phê Phin Việt - Chi nhánh Võ Văn Tần",
                 CustomerPhone = "0903100003",
-                DeliveryAddress = "142 Võ Văn Tần, Phường Võ Thị Sáu, Quận 3, TP.HCM",
+                DeliveryAddress = "142 Võ Văn Tần, P. Võ Thị Sáu, Quận 3, TP.HCM",
                 DeliveryLat = 10.7758,
                 DeliveryLng = 106.6889,
-                CargoDescription = "Hạt cà phê rang xay & ly giấy",
+                CargoDescription = "40kg hạt cà phê Espresso Blend, 15 thùng sữa hạt, 6 thùng ly nắp cầu & ống hút",
                 CargoWeightKg = 310m,
                 Status = trip2 is not null ? OrderStatus.Assigned : OrderStatus.Pending,
                 CreatedAt = nowUtc.AddHours(-1)
             },
 
-            // --- 3 đơn Pending cùng TP. Thủ Đức (phục vụ demo lọc theo Quận & gom 2-4 đơn thành 1 Trip) ---
+            // --- 3 đơn Pending cùng TP. Thủ Đức (để demo lọc Quận Thủ Đức -> gom 2-3 đơn thành 1 Trip) ---
             new()
             {
-                OrderCode = "ORD-HCM-004",
+                OrderCode = "ORD-CF-004",
                 DistrictId = RequireDistrict("TD"),
-                WardCode = "LINH_TRUNG",
-                CustomerName = "Cửa hàng Điện máy Thủ Đức",
+                WardCode = "BINH_THO",
+                CustomerName = "Tiệm Cà Phê Góc Phố - Chi nhánh Võ Văn Ngân",
                 CustomerPhone = "0908200004",
                 DeliveryAddress = "128 Võ Văn Ngân, P. Bình Thọ, TP. Thủ Đức, TP.HCM",
                 DeliveryLat = 10.8504,
                 DeliveryLng = 106.7623,
-                CargoDescription = "Thiết bị gia dụng đóng thùng",
-                CargoWeightKg = 250m,
+                CargoDescription = "20kg hạt Robusta rang đậm, 8 thùng sữa đặc, 3 thùng trà ô long nguyên lá",
+                CargoWeightKg = 165m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-50)
             },
             new()
             {
-                OrderCode = "ORD-HCM-005",
+                OrderCode = "ORD-CF-005",
                 DistrictId = RequireDistrict("TD"),
-                WardCode = "PHUOC_LONG_B",
-                CustomerName = "Kho Phân Phối Đỗ Xuân Hợp",
+                WardCode = "PHUOC_LONG_A",
+                CustomerName = "Tiệm Cà Phê Góc Phố - Chi nhánh Đỗ Xuân Hợp",
                 CustomerPhone = "0908200005",
                 DeliveryAddress = "260 Đỗ Xuân Hợp, P. Phước Long A, TP. Thủ Đức, TP.HCM",
                 DeliveryLat = 10.8197,
                 DeliveryLng = 106.7746,
-                CargoDescription = "Vật tư đóng gói & màng co PE",
-                CargoWeightKg = 380m,
+                CargoDescription = "15kg hạt Arabica Cầu Đất, 10 thùng sữa tươi không đường, 4 thùng bột matcha Nhật",
+                CargoWeightKg = 180m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-45)
             },
             new()
             {
-                OrderCode = "ORD-HCM-006",
+                OrderCode = "ORD-CF-006",
                 DistrictId = RequireDistrict("TD"),
                 WardCode = "THAO_DIEN",
-                CustomerName = "Chuỗi Thực Phẩm Sạch Thảo Điền",
+                CustomerName = "Quán Cà Phê Specialty - Chi nhánh Thảo Điền",
                 CustomerPhone = "0908200006",
                 DeliveryAddress = "45 Xuân Thủy, P. Thảo Điền, TP. Thủ Đức, TP.HCM",
                 DeliveryLat = 10.8039,
                 DeliveryLng = 106.7335,
-                CargoDescription = "Nông sản đóng thùng lạnh",
-                CargoWeightKg = 290m,
+                CargoDescription = "25kg hạt Single Origin Ethiopia, 12 thùng sữa yến mạch Oatside, 3 thùng syrup vanilla",
+                CargoWeightKg = 205m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-40)
             },
 
-            // --- 3 đơn Pending khu vực Trung tâm (Quận 1 & Bình Thạnh) ---
+            // --- 3 đơn Pending khu vực Trung tâm (Bình Thạnh & Quận 1) ---
             new()
             {
-                OrderCode = "ORD-HCM-007",
+                OrderCode = "ORD-CF-007",
                 DistrictId = RequireDistrict("BT"),
                 WardCode = "PHUONG_25",
-                CustomerName = "Văn phòng phẩm Điện Biên Phủ",
+                CustomerName = "Quán Cà Phê Phin Việt - Chi nhánh Hàng Xanh",
                 CustomerPhone = "0912300007",
                 DeliveryAddress = "480 Điện Biên Phủ, P.25, Q. Bình Thạnh, TP.HCM",
                 DeliveryLat = 10.8017,
                 DeliveryLng = 106.7145,
-                CargoDescription = "Giấy in A4 & văn phòng phẩm",
-                CargoWeightKg = 190m,
+                CargoDescription = "30kg hạt cà phê rang mộc, 10 thùng sữa đặc, 6 thùng ly nhựa PET 500ml",
+                CargoWeightKg = 220m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-35)
             },
             new()
             {
-                OrderCode = "ORD-HCM-008",
+                OrderCode = "ORD-CF-008",
                 DistrictId = RequireDistrict("Q1"),
                 WardCode = "DA_KAO",
-                CustomerName = "Nhà sách Nguyễn Thị Minh Khai",
+                CustomerName = "Quán Cà Phê Phin Việt - Chi nhánh Đa Kao Q.1",
                 CustomerPhone = "0912300008",
                 DeliveryAddress = "62 Nguyễn Thị Minh Khai, P. Đa Kao, Quận 1, TP.HCM",
                 DeliveryLat = 10.7867,
                 DeliveryLng = 106.6994,
-                CargoDescription = "Thùng sách giáo khoa & thiết bị học tập",
-                CargoWeightKg = 210m,
+                CargoDescription = "20kg hạt Espresso Ý, 14 thùng sữa tươi thanh trùng, 5 thùng bột cacao nguyên chất",
+                CargoWeightKg = 235m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-30)
             },
             new()
             {
-                OrderCode = "ORD-HCM-009",
+                OrderCode = "ORD-CF-009",
                 DistrictId = RequireDistrict("Q1"),
                 WardCode = "BEN_NGHE",
-                CustomerName = "Cửa hàng Thời trang Lê Lợi",
+                CustomerName = "Quán Cà Phê Phin Việt - Chi nhánh Lê Lợi Q.1",
                 CustomerPhone = "0912300009",
                 DeliveryAddress = "88 Lê Lợi, P. Bến Nghé, Quận 1, TP.HCM",
                 DeliveryLat = 10.7736,
                 DeliveryLng = 106.7007,
-                CargoDescription = "Kiện hàng may mặc xuất kho",
-                CargoWeightKg = 160m,
+                CargoDescription = "35kg hạt Arabica tuyển chọn, 8 thùng trà đen đặc biệt, 8 thùng ly giấy 2 lớp",
+                CargoWeightKg = 250m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-25)
             },
 
-            // --- 2 đơn Pending khu vực Quận 7 ---
+            // --- 2 đơn Pending khu vực Quận 7 (hướng Nam) ---
             new()
             {
-                OrderCode = "ORD-HCM-010",
+                OrderCode = "ORD-CF-010",
                 DistrictId = RequireDistrict("Q7"),
-                WardCode = "TAN_PHONG",
-                CustomerName = "Siêu thị Nguyễn Văn Linh",
+                WardCode = "TAN_HUNG",
+                CustomerName = "Tiệm Cà Phê Góc Phố - Chi nhánh Nguyễn Hữu Thọ Q.7",
                 CustomerPhone = "0934400010",
                 DeliveryAddress = "469 Nguyễn Hữu Thọ, P. Tân Hưng, Quận 7, TP.HCM",
                 DeliveryLat = 10.7411,
                 DeliveryLng = 106.7021,
-                CargoDescription = "Đồ uống đóng lốc",
-                CargoWeightKg = 450m,
+                CargoDescription = "25kg hạt Robusta rang bơ, 12 thùng sữa tươi, 5 thùng trân châu & thạch trà sữa",
+                CargoWeightKg = 260m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-20)
             },
             new()
             {
-                OrderCode = "ORD-HCM-011",
+                OrderCode = "ORD-CF-011",
                 DistrictId = RequireDistrict("Q7"),
                 WardCode = "TAN_PHU",
-                CustomerName = "Trung tâm Hội nghị Phú Mỹ Hưng",
+                CustomerName = "Quán Cà Phê Specialty - Chi nhánh Phú Mỹ Hưng Q.7",
                 CustomerPhone = "0934400011",
                 DeliveryAddress = "799 Nguyễn Văn Linh, P. Tân Phú, Quận 7, TP.HCM",
                 DeliveryLat = 10.7294,
                 DeliveryLng = 106.7219,
-                CargoDescription = "Thiết bị âm thanh & vật tư sự kiện",
-                CargoWeightKg = 340m,
+                CargoDescription = "20kg hạt Arabica Đà Lạt, 10 thùng sữa hạt hạnh nhân, 4 thùng syrup caramel & hazelnut",
+                CargoWeightKg = 195m,
                 Status = OrderStatus.Pending,
                 CreatedAt = nowUtc.AddMinutes(-15)
             }
@@ -536,7 +576,7 @@ public static class DbSeeder
 
         db.ShipmentOrders.AddRange(orders);
         await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("DbSeeder đã nạp sẵn {Count} đơn hàng mẫu (ShipmentOrders) có tọa độ thật tại TP.HCM.", orders.Count);
+        logger.LogInformation("DbSeeder đã nạp sẵn {Count} đơn nguyên liệu quán cà phê (ShipmentOrders) tại TP.HCM.", orders.Count);
     }
 
     private static async Task SeedTrip1GpsLogsIfEmptyAsync(
@@ -573,12 +613,10 @@ public static class DbSeeder
             (1,  2, 34.2,  7.0, false, "OK"),
             (2,  4, 38.0,  6.8, false, "OK"),
             (3,  6, 35.4,  7.5, false, "OK"),
-            // 4 điểm vùng sóng yếu (lưu tạm bộ nhớ thiết bị rồi đồng bộ lên PostgreSQL khi có sóng)
             (4,  8, 31.0,  9.2, true,  "OK"),
             (5, 10, 29.8, 10.5, true,  "OK"),
             (6, 12, 33.6,  9.8, true,  "OK"),
             (7, 14, 27.4, 11.4, true,  "OK"),
-            // 1 điểm qua hầm chui nút giao An Phú
             (8, 16, 21.5, 42.0, true,  "SIGNAL_LOST_TUNNEL"),
             (9, 18, 34.8,  7.2, false, "OK"),
             (10, 20, 36.2, 6.4, false, "OK")

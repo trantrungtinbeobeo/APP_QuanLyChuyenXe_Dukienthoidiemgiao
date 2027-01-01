@@ -1,10 +1,25 @@
 using System.ComponentModel.DataAnnotations;
+using quanlychuyenxe_nhom3.DTOs.Routes;
 using quanlychuyenxe_nhom3.Models.Enums;
 
 namespace quanlychuyenxe_nhom3.DTOs.Trips;
 
+public class DistrictResponse
+{
+    public int Id { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string City { get; set; } = string.Empty;
+    public string DirectionZone { get; set; } = string.Empty;
+    public double CenterLat { get; set; }
+    public double CenterLng { get; set; }
+    public int PendingOrderCount { get; set; }
+}
+
 public class CreateTripRequest
 {
+    public int? PrimaryDistrictId { get; set; }
+
     [Required(ErrorMessage = "Điểm xuất phát là bắt buộc.")]
     [StringLength(250)]
     public string OriginAddress { get; set; } = string.Empty;
@@ -34,6 +49,47 @@ public class CreateTripRequest
     /// </summary>
     public int? VehicleId { get; set; }
     public int? DriverId { get; set; }
+}
+
+/// <summary>
+/// Gom 2-4 đơn hàng nguyên liệu cà phê cùng khu vực/hướng thành 1 chuyến xe (Trip) theo thứ tự StopSequence.
+/// </summary>
+public class GroupOrdersIntoTripRequest
+{
+    [Required(ErrorMessage = "Vui lòng chọn danh sách đơn hàng cần gom.")]
+    [MinLength(1, ErrorMessage = "Cần chọn ít nhất 1 đơn hàng (khuyến nghị 2-4 đơn cùng hướng).")]
+    [MaxLength(6, ErrorMessage = "Một chuyến gom nội thành chỉ nên tối đa 6 đơn hàng.")]
+    public List<int> OrderIds { get; set; } = [];
+
+    /// <summary>
+    /// Nếu bỏ trống sẽ mặc định xuất phát từ Kho Tổng Nguyên Liệu Cà Phê Thủ Đức.
+    /// </summary>
+    [StringLength(250)]
+    public string? OriginAddress { get; set; }
+
+    public double? OriginLat { get; set; }
+    public double? OriginLng { get; set; }
+
+    public DateTimeOffset? PlannedDepartureTime { get; set; }
+
+    /// <summary>
+    /// Gán ngay tài xế và xe tải khi gom chuyến (tùy chọn; bắt buộc nếu StartImmediately = true).
+    /// </summary>
+    public int? VehicleId { get; set; }
+    public int? DriverId { get; set; }
+
+    /// <summary>
+    /// Tự động sắp xếp StopSequence theo thứ tự điểm dừng gần nhất tính từ kho (Nearest-Neighbor).
+    /// </summary>
+    public bool AutoOptimizeStopSequence { get; set; } = true;
+
+    /// <summary>
+    /// Nếu true, chuyển chuyến sang InProgress ngay lập tức và cache tuyến OSRM.
+    /// </summary>
+    public bool StartImmediately { get; set; }
+
+    [StringLength(500)]
+    public string? Notes { get; set; }
 }
 
 public class AssignTripRequest
@@ -68,11 +124,11 @@ public class CreateOrderRequest
     [StringLength(20)]
     public string? WardCode { get; set; }
 
-    [Required(ErrorMessage = "Tên khách hàng là bắt buộc.")]
+    [Required(ErrorMessage = "Tên chi nhánh / khách hàng là bắt buộc.")]
     [StringLength(150)]
     public string CustomerName { get; set; } = string.Empty;
 
-    [Required(ErrorMessage = "Số điện thoại khách hàng là bắt buộc.")]
+    [Required(ErrorMessage = "Số điện thoại liên hệ là bắt buộc.")]
     [StringLength(20)]
     public string CustomerPhone { get; set; } = string.Empty;
 
@@ -80,10 +136,13 @@ public class CreateOrderRequest
     [StringLength(250)]
     public string DeliveryAddress { get; set; } = string.Empty;
 
+    [Range(-90.0, 90.0)]
     public double DeliveryLat { get; set; }
+
+    [Range(-180.0, 180.0)]
     public double DeliveryLng { get; set; }
 
-    [Required]
+    [Required(ErrorMessage = "Mô tả nguyên liệu/hàng hóa là bắt buộc.")]
     [StringLength(200)]
     public string CargoDescription { get; set; } = string.Empty;
 
@@ -104,6 +163,9 @@ public class OrderResponse
     public int? TripId { get; set; }
     public int? StopSequence { get; set; }
     public int DistrictId { get; set; }
+    public string? DistrictCode { get; set; }
+    public string? DistrictName { get; set; }
+    public string? DirectionZone { get; set; }
     public string? WardCode { get; set; }
     public string CustomerName { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
@@ -115,6 +177,7 @@ public class OrderResponse
     public OrderStatus Status { get; set; }
     public DateTimeOffset? EstimatedArrivalAtStopUtc { get; set; }
     public DateTimeOffset? DeliveredAt { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
 }
 
 public class TripAssignmentResponse
@@ -136,8 +199,17 @@ public class TripDetailResponse
 {
     public int Id { get; set; }
     public string TripCode { get; set; } = string.Empty;
+    public int? PrimaryDistrictId { get; set; }
+    public string? PrimaryDistrictName { get; set; }
+
     public string OriginAddress { get; set; } = string.Empty;
+    public double OriginLat { get; set; }
+    public double OriginLng { get; set; }
+
     public string DestinationAddress { get; set; } = string.Empty;
+    public double DestinationLat { get; set; }
+    public double DestinationLng { get; set; }
+
     public DateTimeOffset PlannedDepartureTime { get; set; }
     public DateTimeOffset? ActualDepartureTime { get; set; }
     public DateTimeOffset EstimatedArrivalTime { get; set; }
@@ -148,9 +220,26 @@ public class TripDetailResponse
     public int EstimatedDurationMinutes { get; set; }
     public EtaCalculationSource EtaSource { get; set; }
     public string? SelectedRouteName { get; set; }
+
+    // Route cache & Live ETA fields
+    public double? BaseDistanceMeters { get; set; }
+    public int? BaseDurationSeconds { get; set; }
+    public string? RouteProvider { get; set; }
+    public DateTimeOffset? RouteCachedAtUtc { get; set; }
+    public int RouteRerouteCount { get; set; }
+    public double? SmoothedSpeedKmh { get; set; }
+    public DateTimeOffset? LastBroadcastEtaUtc { get; set; }
+    public int LastDelayMinutes { get; set; }
+    public string? TrafficAdvisoryMessage { get; set; }
+
     public TripStatus Status { get; set; }
     public string? Notes { get; set; }
     public TripAssignmentResponse? ActiveAssignment { get; set; }
     public List<OrderResponse> Orders { get; set; } = [];
     public decimal TotalCargoWeightKg { get; set; }
+
+    /// <summary>
+    /// Tuyến đường chi tiết kèm đoạn màu cảnh báo ùn tắc (có sẵn khi gom chuyến hoặc khi TripStarted).
+    /// </summary>
+    public ComputedRouteResult? CachedRoute { get; set; }
 }

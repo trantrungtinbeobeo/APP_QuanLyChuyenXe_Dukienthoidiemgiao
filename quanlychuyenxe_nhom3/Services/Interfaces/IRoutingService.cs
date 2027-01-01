@@ -25,6 +25,15 @@ public interface IRoutingService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Định tuyến lại từ tọa độ GPS hiện tại của xe qua các đơn chưa giao theo StopSequence (khi xe đi lệch tuyến > 50m).
+    /// </summary>
+    Task<ServiceResult<ComputedRouteResult>> RerouteFromCurrentPositionAsync(
+        int tripId,
+        double currentLat,
+        double currentLng,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Xóa bản ghi tuyến đường của một chuyến khỏi RAM cache (khi cần làm mới).
     /// </summary>
     void InvalidateTripMemoryCache(int tripId);

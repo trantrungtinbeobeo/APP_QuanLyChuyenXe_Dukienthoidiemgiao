@@ -1,13 +1,17 @@
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using quanlychuyenxe_nhom3.Data;
 using quanlychuyenxe_nhom3.DTOs.Common;
 using quanlychuyenxe_nhom3.DTOs.Simulation;
+using quanlychuyenxe_nhom3.Hubs;
 using quanlychuyenxe_nhom3.Models.Entities;
 using quanlychuyenxe_nhom3.Services.Interfaces;
 
 namespace quanlychuyenxe_nhom3.Services.Implementations;
 
-public class PostgresSimulationService(AppDbContext db) : ISimulationService
+public class PostgresSimulationService(
+    AppDbContext db,
+    IHubContext<TrackingHub> hubContext) : ISimulationService
 {
     public async Task<SimulationStateResponse> GetStateAsync(CancellationToken cancellationToken = default)
     {
@@ -38,6 +42,8 @@ public class PostgresSimulationService(AppDbContext db) : ISimulationService
         await db.SaveChangesAsync(cancellationToken);
 
         var state = await GetStateAsync(cancellationToken);
+        await BroadcastSimulationChangedAsync(state, cancellationToken);
+
         var label = config.IsPeakHour ? "ĐÃ BẬT chế độ Giờ cao điểm" : "ĐÃ TẮT chế độ Giờ cao điểm";
         return ServiceResult<SimulationStateResponse>.Ok(state, $"{label} (hệ số vận tốc x{config.PeakHourSpeedMultiplier:0.00}).");
     }
@@ -63,6 +69,7 @@ public class PostgresSimulationService(AppDbContext db) : ISimulationService
         zone.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
         await db.SaveChangesAsync(cancellationToken);
+        await BroadcastSimulationChangedAsync(await GetStateAsync(cancellationToken), cancellationToken);
 
         var statusText = zone.IsActive ? "ĐANG NGHẼN" : "THÔNG THOÁNG";
         return ServiceResult<CongestionZoneResponse>.Ok(
@@ -86,6 +93,7 @@ public class PostgresSimulationService(AppDbContext db) : ISimulationService
         zone.IsActive = !zone.IsActive;
         zone.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
+        await BroadcastSimulationChangedAsync(await GetStateAsync(cancellationToken), cancellationToken);
 
         var statusText = zone.IsActive ? "ĐÃ BẬT kẹt xe" : "ĐÃ TẮT kẹt xe";
         return ServiceResult<CongestionZoneResponse>.Ok(
@@ -160,7 +168,18 @@ public class PostgresSimulationService(AppDbContext db) : ISimulationService
         await db.SaveChangesAsync(cancellationToken);
 
         var state = await GetStateAsync(cancellationToken);
+        await BroadcastSimulationChangedAsync(state, cancellationToken);
         return ServiceResult<SimulationStateResponse>.Ok(state, "Đã đặt lại Simulation Mode về trạng thái giao thông thông thoáng.");
+    }
+
+    private async Task BroadcastSimulationChangedAsync(
+        SimulationStateResponse state,
+        CancellationToken cancellationToken)
+    {
+        await hubContext.Clients.All.SendAsync(
+            TrackingHub.ReceiveSimulationChangedEvent,
+            state,
+            cancellationToken);
     }
 
     private async Task<SimulationConfig> EnsureConfigAsync(CancellationToken cancellationToken)

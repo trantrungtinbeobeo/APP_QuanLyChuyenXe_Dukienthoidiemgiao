@@ -234,3 +234,47 @@ Accept: application/json
 ### 7.9 Reset Simulation Mode về thông thoáng
 POST {{host}}/api/simulation/reset
 Accept: application/json
+
+### =====================================================
+### 8. ISSUE #2 - REALTIME SIGNALR & LIVE ETA KIỂU XANH SM
+### =====================================================
+
+### 8.1 Xem trạng thái Live ETA hiện tại của chuyến 1
+GET {{host}}/api/tracking/trips/1/live-state
+Accept: application/json
+
+### 8.2 Gửi Live GPS Ping bình thường (32 km/h trên Xa lộ Hà Nội -> EMA mượt, đẩy SignalR)
+POST {{host}}/api/tracking/live-ping
+Content-Type: application/json
+
+{
+  "tripId": 1,
+  "lat": 10.8152,
+  "lng": 106.7568,
+  "currentSpeed": 32.0,
+  "headingDegrees": 210
+}
+
+### 8.3 Mô phỏng xe tụt tốc đột ngột do kẹt xe (6 km/h tại nút giao An Phú -> EMA giảm dần, hiện cảnh báo +X phút)
+POST {{host}}/api/tracking/live-ping
+Content-Type: application/json
+
+{
+  "tripId": 1,
+  "lat": 10.7990,
+  "lng": 106.7465,
+  "currentSpeed": 6.0,
+  "headingDegrees": 180
+}
+
+### 8.4 Mô phỏng xe đi LỆCH TUYẾN > 50m (rẽ sang khu Thảo Điền -> Backend tự gọi lại OSRM định tuyến mới)
+POST {{host}}/api/tracking/live-ping
+Content-Type: application/json
+
+{
+  "tripId": 1,
+  "lat": 10.8055,
+  "lng": 106.7340,
+  "currentSpeed": 24.0,
+  "headingDegrees": 250
+}

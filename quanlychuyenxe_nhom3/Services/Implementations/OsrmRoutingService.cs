@@ -148,6 +148,79 @@ public class OsrmRoutingService(
                 : $"Đã lấy tuyến đường ({freshRoute.Provider}) và lưu cache cho chuyến {trip.TripCode}.");
     }
 
+    public async Task<ServiceResult<ComputedRouteResult>> RerouteFromCurrentPositionAsync(
+        int tripId,
+        double currentLat,
+        double currentLng,
+        CancellationToken cancellationToken = default)
+    {
+        var trip = await db.Trips
+            .Include(t => t.Orders)
+            .FirstOrDefaultAsync(t => t.Id == tripId, cancellationToken);
+
+        if (trip is null)
+        {
+            return ServiceResult<ComputedRouteResult>.NotFound($"Không tìm thấy chuyến xe có mã {tripId} trong PostgreSQL.");
+        }
+
+        // Xây danh sách điểm từ vị trí GPS hiện tại -> các đơn chưa giao xong theo StopSequence -> (hoặc Destination)
+        var waypoints = new List<GeoCoordinate>
+        {
+            new() { Lat = currentLat, Lng = currentLng, Label = "Vị trí hiện tại của xe" }
+        };
+
+        var remainingStops = trip.Orders
+            .Where(o => o.Status is not (OrderStatus.Delivered or OrderStatus.Failed))
+            .OrderBy(o => o.StopSequence ?? int.MaxValue)
+            .ThenBy(o => o.Id)
+            .ToList();
+
+        if (remainingStops.Count > 0)
+        {
+            foreach (var stop in remainingStops)
+            {
+                waypoints.Add(new GeoCoordinate
+                {
+                    Lat = stop.DeliveryLat,
+                    Lng = stop.DeliveryLng,
+                    Label = stop.DeliveryAddress,
+                    OrderId = stop.Id,
+                    StopSequence = stop.StopSequence
+                });
+            }
+        }
+        else
+        {
+            waypoints.Add(new GeoCoordinate
+            {
+                Lat = trip.DestinationLat,
+                Lng = trip.DestinationLng,
+                Label = trip.DestinationAddress
+            });
+        }
+
+        var freshRoute = await FetchFromOsrmOrFallbackAsync(waypoints, tripHint: null, cancellationToken);
+
+        trip.CachedPolylineJson = JsonSerializer.Serialize(freshRoute.Polyline, JsonOptions);
+        trip.BaseDistanceMeters = Math.Round(freshRoute.TotalDistanceMeters, 1);
+        trip.BaseDurationSeconds = freshRoute.BaseDurationSeconds;
+        trip.RouteProvider = freshRoute.Provider;
+        trip.RouteCachedAtUtc = freshRoute.CachedAtUtc;
+        trip.RouteRerouteCount += 1;
+        trip.EtaSource = freshRoute.Provider == "OSRM"
+            ? EtaCalculationSource.OsrmLive
+            : EtaCalculationSource.OfflinePeakHourFallback;
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        memoryCache.Set(BuildTripCacheKey(tripId), freshRoute);
+
+        var finalResult = await ApplySimulationTrafficAsync(freshRoute, fromMemoryCache: false, fromDatabaseCache: false, cancellationToken);
+        return ServiceResult<ComputedRouteResult>.Ok(
+            finalResult,
+            $"Xe lệch tuyến > 50m: đã tự động định tuyến lại ({freshRoute.Provider}) từ vị trí hiện tại.");
+    }
+
     public void InvalidateTripMemoryCache(int tripId) => memoryCache.Remove(BuildTripCacheKey(tripId));
 
     public double CalculateDistanceToPolylineMeters(double lat, double lng, IReadOnlyList<RoutePointDto> polyline)

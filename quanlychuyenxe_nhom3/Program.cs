@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using quanlychuyenxe_nhom3.Data;
+using quanlychuyenxe_nhom3.Hubs;
 using quanlychuyenxe_nhom3.Options;
 using quanlychuyenxe_nhom3.Services;
 using quanlychuyenxe_nhom3.Services.Implementations;
@@ -40,11 +41,19 @@ builder.Services.AddHttpClient<IRoutingService, OsrmRoutingService>(client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd("QuanLyChuyenXeNhom3/1.0");
 });
 
-// Các dịch vụ lõi 100% PostgreSQL (Tài xế, Xe, Chuyến, Đơn hàng nguyên liệu cà phê, Simulation Mode, GPS Tracking)
+// SignalR Realtime Tracking (đẩy tọa độ & Live ETA về Web Admin và Flutter App)
+builder.Services.AddSignalR()
+    .AddJsonProtocol(options =>
+    {
+        options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    });
+
+// Các dịch vụ lõi 100% PostgreSQL (Tài xế, Xe, Chuyến, Đơn hàng nguyên liệu cà phê, Simulation Mode, Live ETA & GPS Tracking)
 builder.Services.AddScoped<IVehicleService, PostgresVehicleService>();
 builder.Services.AddScoped<IDriverService, PostgresDriverService>();
 builder.Services.AddScoped<ITripService, PostgresTripService>();
 builder.Services.AddScoped<ISimulationService, PostgresSimulationService>();
+builder.Services.AddScoped<ILiveEtaService, LiveEtaService>();
 builder.Services.AddScoped<ITripGpsService, PostgresTripGpsService>();
 
 // Các dịch vụ phụ trợ tính phí BOT / nhiên liệu / ETA offline
@@ -87,6 +96,7 @@ app.MapGet("/tracking", (IWebHostEnvironment env) =>
     return Results.File(filePath, "text/html; charset=utf-8");
 });
 
+app.MapHub<TrackingHub>("/hubs/tracking");
 app.MapControllers();
 
 app.Run();

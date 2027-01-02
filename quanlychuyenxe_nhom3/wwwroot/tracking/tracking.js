@@ -204,6 +204,25 @@
   }
 
   let activeBaseLayer = null;
+  const depotLayer = L.layerGroup().addTo(map);
+  const vietnamPoiLayer = L.layerGroup().addTo(map);
+  const allOtherRoutesLayer = L.layerGroup().addTo(map);
+  const myRouteLayer = L.layerGroup().addTo(map);
+  const myStopsLayer = L.layerGroup().addTo(map);
+  const jamZoneLayer = L.layerGroup().addTo(map);
+  const ambientTrafficLayer = L.layerGroup().addTo(map);
+  // Trên Web Quản lý kho: MẶC ĐỊNH BẬT xem đồng thời tuyến đường của cả 3–4 xe tải đang chạy!
+  let showAllDriverRoutes = true;
+  let showTrafficCars = true;
+  let showVietnamPois = false;
+  let poiFetchTimer = null;
+  let poiAbortCtrl = null;
+  const poiBboxCache = new Map(); // bboxKey -> array of POIs
+  const fleetMarkers = new Map(); // driverId -> L.Marker
+  const markerAnimations = new Map(); // driverId -> requestAnimationFrame id
+  const trafficCarsByTrip = new Map(); // tripId -> Array<TrafficCar>
+  let trafficAnimTimer = null;
+  const CAR_ICONS = ["🚗", "🚕", "🚙"];
 
   function canUseMapLibreVector() {
     try {
@@ -215,7 +234,7 @@
     }
   }
 
-  function applyMapStyle(styleId, { save = true, silent = false } = {}) {
+  function applyMapStyle(styleId, { save = true, silent = false, redrawRoutes = true } = {}) {
     let target = MAP_STYLES.find((s) => s.id === styleId) || MAP_STYLES[0];
 
     if (target.type === "vector" && !canUseMapLibreVector()) {
@@ -278,11 +297,13 @@
     }
 
     // Vẽ lại tuyến đường để viền casing (trắng/tối) hợp tông với nền sáng hoặc tối
-    if (state.myRoute) {
-      renderMyRouteAndStops();
-    }
-    if (showAllDriverRoutes) {
-      renderAllActiveDriverRoutesOverlay();
+    if (redrawRoutes) {
+      if (state.myRoute) {
+        renderMyRouteAndStops();
+      }
+      if (showAllDriverRoutes) {
+        renderAllActiveDriverRoutesOverlay();
+      }
     }
 
     if (save) {
@@ -312,39 +333,7 @@
     }
   });
 
-  // Khởi tạo giao diện bản đồ đẹp mặc định (OpenFreeMap OSM Hiện đại) hoặc style đã lưu
-  (() => {
-    let savedStyle = "osm_liberty";
-    try {
-      const s = localStorage.getItem(MAP_STYLE_STORAGE_KEY);
-      if (s && MAP_STYLES.some((x) => x.id === s)) savedStyle = s;
-    } catch {
-      // ignore
-    }
-    applyMapStyle(savedStyle, { save: false, silent: true });
-  })();
-
-  const depotLayer = L.layerGroup().addTo(map);
-  const vietnamPoiLayer = L.layerGroup().addTo(map);
-  const allOtherRoutesLayer = L.layerGroup().addTo(map);
-  const myRouteLayer = L.layerGroup().addTo(map);
-  const myStopsLayer = L.layerGroup().addTo(map);
-  const jamZoneLayer = L.layerGroup().addTo(map);
-  const ambientTrafficLayer = L.layerGroup().addTo(map);
-  // Trên Web Quản lý kho: MẶC ĐỊNH BẬT xem đồng thời tuyến đường của cả 3–4 xe tải đang chạy!
-  let showAllDriverRoutes = true;
-  let showTrafficCars = true;
-  let showVietnamPois = false;
-  let poiFetchTimer = null;
-  let poiAbortCtrl = null;
-  const poiBboxCache = new Map(); // bboxKey -> array of POIs
-  const fleetMarkers = new Map(); // driverId -> L.Marker
-  const markerAnimations = new Map(); // driverId -> requestAnimationFrame id
-
   // ================= ĐỘNG CƠ GIẢ LẬP XE CON LƯU THÔNG & ÙN TẮC TRÊN ĐƯỜNG =================
-  const trafficCarsByTrip = new Map(); // tripId -> Array<TrafficCar>
-  let trafficAnimTimer = null;
-  const CAR_ICONS = ["🚗", "🚕", "🚙"];
 
   function buildPolylineMetrics(polyline) {
     const cum = [0];
@@ -2474,6 +2463,16 @@ out center 140;`;
 
   // ================= BOOTSTRAP =================
   (async () => {
+    // Khởi tạo giao diện bản đồ đẹp mặc định (OpenFreeMap OSM Hiện đại) hoặc style đã lưu
+    let savedStyle = "osm_liberty";
+    try {
+      const s = localStorage.getItem(MAP_STYLE_STORAGE_KEY);
+      if (s && MAP_STYLES.some((x) => x.id === s)) savedStyle = s;
+    } catch {
+      // ignore
+    }
+    applyMapStyle(savedStyle, { save: false, silent: true, redrawRoutes: false });
+
     await initSignalR();
     // Nếu người dùng đã tự chọn vị trí Kho trước đó -> giữ nguyên KHÔNG tự giựt về vị trí IP mạng!
     const hadCustomDepot = loadSavedDepotIfAny();

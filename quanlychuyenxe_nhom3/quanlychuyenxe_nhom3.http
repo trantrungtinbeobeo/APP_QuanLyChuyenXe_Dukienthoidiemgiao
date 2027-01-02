@@ -1,0 +1,280 @@
+@host = http://localhost:5296
+
+### 0. OpenAPI Schema
+GET {{host}}/openapi/v1.json
+Accept: application/json
+
+### =====================================================
+### 1. QUẢN LÝ ĐỘI XE TẢI (Vehicles)
+### =====================================================
+
+### 1.1 Lấy danh sách xe tải mẫu
+GET {{host}}/api/vehicles
+Accept: application/json
+
+### 1.2 Thêm xe tải mới (tự suy luận nhóm BOT & hạng GPLX theo tải trọng)
+POST {{host}}/api/vehicles
+Content-Type: application/json
+
+{
+  "licensePlate": "51C-999.01",
+  "vehicleType": "Xe tải Hyundai HD700 7 tấn",
+  "payloadCapacityTons": 7.0,
+  "fuelNormPer100Km": 19.5,
+  "fuelType": "Diesel"
+}
+
+### =====================================================
+### 2. QUẢN LÝ TÀI XẾ (Drivers)
+### =====================================================
+
+### 2.1 Lấy danh sách tài xế
+GET {{host}}/api/drivers
+Accept: application/json
+
+### 2.2 Lọc tài xế có bằng từ hạng C trở lên
+GET {{host}}/api/drivers?minLicenseClass=C
+Accept: application/json
+
+### =====================================================
+### 3. DỰ KIẾN ETA & GỢI Ý LỘ TRÌNH (Fallback Offline giờ cao điểm)
+### =====================================================
+
+### 3.1 Xem bảng khung giờ cao điểm
+GET {{host}}/api/routes/peak-rules
+Accept: application/json
+
+### 3.2 Ước lượng ETA offline khung cao điểm sáng (07:30 +07:00)
+POST {{host}}/api/routes/eta-offline
+Content-Type: application/json
+
+{
+  "distanceKm": 42,
+  "departureTime": "2026-12-29T07:30:00+07:00",
+  "baseAverageSpeedKmh": 42,
+  "isHighway": false
+}
+
+### 3.3 So sánh & gợi ý tuyến tối ưu TP.HCM -> Đồng Nai (Cao tốc vs QL1A, xe ID=2, cao điểm chiều 17:15)
+POST {{host}}/api/routes/compare-offline
+Content-Type: application/json
+
+{
+  "originArea": "TP.HCM",
+  "destinationArea": "Đồng Nai",
+  "vehicleId": 2,
+  "departureTime": "2026-12-29T17:15:00+07:00"
+}
+
+### =====================================================
+### 4. QUẢN LÝ CHUYẾN ĐI, PHÂN CÔNG & ĐƠN HÀNG (Trips & Orders)
+### =====================================================
+
+### 4.1 Lấy danh sách chuyến đi kèm phân công và đơn hàng
+GET {{host}}/api/trips
+Accept: application/json
+
+### 4.2 Tạo chuyến đi mới & phân công hợp lệ (Xe 3: 8.5T cần bằng C, Tài xế 4: bằng C)
+POST {{host}}/api/trips
+Content-Type: application/json
+
+{
+  "originAddress": "Kho Sóng Thần, Bình Dương",
+  "originLat": 10.8961,
+  "originLng": 106.7525,
+  "destinationAddress": "Cảng Cái Mép, Bà Rịa - Vũng Tàu",
+  "destinationLat": 10.5204,
+  "destinationLng": 107.0185,
+  "plannedDepartureTime": "2026-12-30T08:00:00+07:00",
+  "plannedDistanceKm": 95,
+  "isHighway": true,
+  "selectedRouteName": "Cao tốc Long Thành - QL51",
+  "notes": "Giao hàng xuất khẩu",
+  "vehicleId": 3,
+  "driverId": 4
+}
+
+### 4.3 Test ràng buộc SAI HẠNG BẰNG (Expected 400: Tài xế 1 bằng B2 không lái được Xe 4 đầu kéo 24T cần FC)
+POST {{host}}/api/trips
+Content-Type: application/json
+
+{
+  "originAddress": "Kho Cát Lái, TP.HCM",
+  "destinationAddress": "KCN Nhơn Trạch, Đồng Nai",
+  "plannedDepartureTime": "2026-12-31T10:00:00+07:00",
+  "plannedDistanceKm": 40,
+  "vehicleId": 4,
+  "driverId": 1
+}
+
+### 4.4 Test ràng buộc TRÙNG LỊCH XE (Expected 409: Xe 3 đã chạy chuyến 08:00 ngày 30/12 ở bước 4.2)
+POST {{host}}/api/trips
+Content-Type: application/json
+
+{
+  "originAddress": "Kho Thủ Đức, TP.HCM",
+  "destinationAddress": "KCN Mỹ Phước, Bình Dương",
+  "plannedDepartureTime": "2026-12-30T08:30:00+07:00",
+  "plannedDistanceKm": 35,
+  "vehicleId": 3,
+  "driverId": 3
+}
+
+### 4.5 Thêm đơn hàng vào chuyến 2
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "tripId": 2,
+  "customerName": "Siêu thị Vật liệu Long An",
+  "customerPhone": "02723999111",
+  "deliveryAddress": "QL1A, Bến Lức, Long An",
+  "deliveryLat": 10.6350,
+  "deliveryLng": 106.4910,
+  "cargoDescription": "Gạch men đóng kiện",
+  "cargoWeightKg": 1200
+}
+
+### =====================================================
+### 5. TRẠM THU PHÍ BOT & GEOFENCING (Tolls)
+### =====================================================
+
+### 5.1 Danh sách trạm BOT và biểu phí 5 nhóm tải trọng
+GET {{host}}/api/tolls/stations
+Accept: application/json
+
+### 5.2 Mô phỏng GPS xe chuyến 2 đi qua vùng bán kính trạm BOT Bến Lức (Geofence Auto)
+POST {{host}}/api/tolls/geofence-check
+Content-Type: application/json
+
+{
+  "tripId": 2,
+  "latitude": 10.6421,
+  "longitude": 106.4893
+}
+
+### 5.3 Báo cáo tổng hợp lộ phí BOT theo xe và theo chuyến
+GET {{host}}/api/tolls/summary
+Accept: application/json
+
+### =====================================================
+### 6. CHI PHÍ NHIÊN LIỆU & TỔNG HỢP CHI PHÍ CHUYẾN (Fuel)
+### =====================================================
+
+### 6.1 Xem đơn giá nhiên liệu hiện hành
+GET {{host}}/api/fuel/prices
+Accept: application/json
+
+### 6.2 Tính và lưu chi phí thực tế cho chuyến 1 (kèm chi phí bốc xếp phát sinh)
+POST {{host}}/api/fuel/calculate
+Content-Type: application/json
+
+{
+  "tripId": 1,
+  "actualDistanceKm": 38.5,
+  "extraCostVnd": 150000,
+  "extraCostNote": "Phí chờ bốc dỡ tại kho Amata"
+}
+
+### 6.3 Xem bảng tổng hợp chi phí toàn bộ các chuyến (Xăng/dầu + Lộ phí BOT + Phát sinh)
+GET {{host}}/api/fuel/trips/summaries
+Accept: application/json
+
+### =====================================================
+### 7. ISSUE #1 - GOM ĐƠN QUÁN CÀ PHÊ THEO QUẬN, OSRM CACHE & SIMULATION MODE
+### =====================================================
+
+### 7.1 Danh sách Quận/Huyện kèm số đơn nguyên liệu cà phê đang chờ gom (Pending)
+GET {{host}}/api/orders/districts
+Accept: application/json
+
+### 7.2 Lọc các đơn Pending chưa gom chuyến tại TP. Thủ Đức (districtId=1)
+GET {{host}}/api/orders?districtId=1&unassignedOnly=true&status=Pending
+Accept: application/json
+
+### 7.3 Gom 3 đơn nguyên liệu cà phê cùng khu vực TP. Thủ Đức thành 1 Trip (tự sắp StopSequence & cache OSRM)
+POST {{host}}/api/trips/group-orders
+Content-Type: application/json
+
+{
+  "orderIds": [4, 5, 6],
+  "driverId": 3,
+  "vehicleId": 3,
+  "autoOptimizeStopSequence": true,
+  "startImmediately": false,
+  "notes": "Gom 3 chi nhánh cà phê khu vực TP. Thủ Đức"
+}
+
+### 7.4 Bắt đầu chuyến (TripStarted) -> gọi OSRM 1 lần và cache Polyline + BaseDurationSeconds
+POST {{host}}/api/trips/2/start
+Accept: application/json
+
+### 7.5 Xem tuyến đường đã cache kèm đoạn màu ùn tắc (GREEN/ORANGE/RED)
+GET {{host}}/api/routes/trips/1/cached
+Accept: application/json
+
+### 7.6 Xem trạng thái Simulation Mode (Giờ cao điểm & 5 nút giao nghẽn TP.HCM)
+GET {{host}}/api/simulation
+Accept: application/json
+
+### 7.7 Bật chế độ Giờ cao điểm (IsPeakHour = true)
+PATCH {{host}}/api/simulation/peak-hour
+Content-Type: application/json
+
+{
+  "isPeakHour": true,
+  "peakHourSpeedMultiplier": 0.65,
+  "updatedBy": "AdminDemo"
+}
+
+### 7.8 Bật/tắt nhanh nút giao An Phú (id=1) để mô phỏng đoạn kẹt đỏ
+POST {{host}}/api/simulation/congestion-zones/1/toggle
+Accept: application/json
+
+### 7.9 Reset Simulation Mode về thông thoáng
+POST {{host}}/api/simulation/reset
+Accept: application/json
+
+### =====================================================
+### 8. ISSUE #2 - REALTIME SIGNALR & LIVE ETA KIỂU XANH SM
+### =====================================================
+
+### 8.1 Xem trạng thái Live ETA hiện tại của chuyến 1
+GET {{host}}/api/tracking/trips/1/live-state
+Accept: application/json
+
+### 8.2 Gửi Live GPS Ping bình thường (32 km/h trên Xa lộ Hà Nội -> EMA mượt, đẩy SignalR)
+POST {{host}}/api/tracking/live-ping
+Content-Type: application/json
+
+{
+  "tripId": 1,
+  "lat": 10.8152,
+  "lng": 106.7568,
+  "currentSpeed": 32.0,
+  "headingDegrees": 210
+}
+
+### 8.3 Mô phỏng xe tụt tốc đột ngột do kẹt xe (6 km/h tại nút giao An Phú -> EMA giảm dần, hiện cảnh báo +X phút)
+POST {{host}}/api/tracking/live-ping
+Content-Type: application/json
+
+{
+  "tripId": 1,
+  "lat": 10.7990,
+  "lng": 106.7465,
+  "currentSpeed": 6.0,
+  "headingDegrees": 180
+}
+
+### 8.4 Mô phỏng xe đi LỆCH TUYẾN > 50m (rẽ sang khu Thảo Điền -> Backend tự gọi lại OSRM định tuyến mới)
+POST {{host}}/api/tracking/live-ping
+Content-Type: application/json
+
+{
+  "tripId": 1,
+  "lat": 10.8055,
+  "lng": 106.7340,
+  "currentSpeed": 24.0,
+  "headingDegrees": 250
+}

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="CaféFleet Live - Giao nguyên liệu cà phê, Live ETA & Quét OCR/QR.">
+
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="CaféFleet Live">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>CaféFleet Mobile • Live ETA &amp; OCR</title>
+  <link rel="manifest" href="manifest.json">
+
+  <!-- Thư viện nhẹ quét mã QR (jsQR) và OCR chữ tiếng Việt (Tesseract.js) cho Camera Laptop & Web Mobile -->
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script>
+    window.CafeFleetLaptopScanner = (() => {
+      let activeStream = null;
+      let ocrWorkerPromise = null;
+
+      async function getOcrWorker() {
+        if (!ocrWorkerPromise) {
+          ocrWorkerPromise = (async () => {
+            if (typeof Tesseract === "undefined") {
+              throw new Error("Đang tải bộ nhận diện chữ tiếng Việt (Tesseract.js), vui lòng thử lại sau 2 giây.");
+            }
+            const worker = await Tesseract.createWorker("vie+eng");
+            try {
+              await worker.setParameters({
+                tessedit_pageseg_mode: "6"
+              });
+            } catch {}
+            return worker;
+          })().catch((err) => {
+            ocrWorkerPromise = null;
+            throw err;
+          });
+        }
+        return ocrWorkerPromise;
+      }
+
+      async function pickVideoConstraints(preferredMode) {
+        const mode = (preferredMode || "laptop").toLowerCase();
+        const base = {
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        };
+
+        try {
+          if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const cams = devices.filter((d) => d.kind === "videoinput");
+            if (cams.length > 1) {
+              if (mode === "phone") {
+                const phoneCam = cams.find((c) =>
+                  /back|rear|environment|droidcam|iriun|phone|camo|epoccam|usb|external/i.test(c.label || "")
+                );
+                if (phoneCam && phoneCam.deviceId) {
+                  return { ...base, deviceId: { exact: phoneCam.deviceId } };
+                }
+              } else {
+                const laptopCam = cams.find((c) =>
+                  /integrated|webcam|front|user|hd camera|facetime|built-in/i.test(c.label || "")
+                );
+                if (laptopCam && laptopCam.deviceId) {
+                  return { ...base, deviceId: { exact: laptopCam.deviceId } };
+                }
+              }
+            }
+          }
+        } catch {}
+
+        return {
+          ...base,
+          facingMode: { ideal: mode === "phone" ? "environment" : "user" }
+        };
+      }
+
+      async function startCamera(videoId, preferredMode) {
+        stopCamera();
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("Trình duyệt không hỗ trợ Camera (hãy mở trên Chrome/Edge ở localhost hoặc HTTPS).");
+        }
+        const videoConstraints = await pickVideoConstraints(preferredMode);
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: videoConstraints,
+            audio: false
+          });
+        } catch {
+          // Dự phòng mở camera mặc định nếu thiết bị không có camera sau/điện thoại nối ngoài
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false
+          });
+        }
+
+        activeStream = stream;
+        const video = document.getElementById(videoId);
+        if (video) {
+          video.srcObject = stream;
+          video.muted = true;
+          video.playsInline = true;
+          await video.play();
+        }
+        const trackLabel = stream.getVideoTracks()[0]?.label || "";
+        return trackLabel || "OK";
+      }
+
+      function stopCamera() {
+        if (activeStream) {
+          try {
+            activeStream.getTracks().forEach((t) => t.stop());
+          } catch {}
+          activeStream = null;
+        }
+      }
+
+      // Tiền xử lý ảnh xám tăng độ tương phản để OCR đọc chữ tiếng Việt rõ nét gấp 3 lần!
+      function enhanceCanvasForOcr(sourceCanvas) {
+        const out = document.createElement("canvas");
+        out.width = sourceCanvas.width;
+        out.height = sourceCanvas.height;
+        const ctx = out.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(sourceCanvas, 0, 0);
+
+        const imgData = ctx.getImageData(0, 0, out.width, out.height);
+        const data = imgData.data;
+
+        let minL = 255;
+        let maxL = 0;
+        const lum = new Uint8Array(out.width * out.height);
+        for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+          const v = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+          lum[p] = v;
+          if (v < minL) minL = v;
+          if (v > maxL) maxL = v;
+        }
+
+        const range = Math.max(24, maxL - minL);
+        for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+          // Giãn tương phản nhẹ + đẩy nền giấy sáng lên trắng, giữ nét chữ đậm rõ dấu tiếng Việt
+          let norm = ((lum[p] - minL) * 255) / range;
+          norm = (norm - 128) * 1.45 + 132;
+          const clamped = norm < 0 ? 0 : norm > 255 ? 255 : norm;
+          data[i] = clamped;
+          data[i + 1] = clamped;
+          data[i + 2] = clamped;
+        }
+        ctx.putImageData(imgData, 0, 0);
+        return out;
+      }
+
+      async function decodeCanvas(canvas, sourceLabel) {
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return JSON.stringify({ sourceType: sourceLabel, text: "" });
+
+        // 1. Quét mã QR siêu nhanh (~5ms)
+        if (typeof jsQR === "function") {
+          try {
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const qr = jsQR(imgData.data, imgData.width, imgData.height, {
+              inversionAttempts: "attemptBoth"
+            });
+            if (qr && qr.data && qr.data.trim()) {
+              return JSON.stringify({
+                sourceType: "Mã QR (" + sourceLabel + ")",
+                text: qr.data.trim()
+              });
+            }
+          } catch {}
+        }
+
+        // 2. Tiền xử lý tăng tương phản rồi chạy OCR tiếng Việt
+        const enhanced = enhanceCanvasForOcr(canvas);
+        const worker = await getOcrWorker();
+        const res = await worker.recognize(enhanced);
+        const text = (res?.data?.text || "")
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0)
+          .join("\n");
+
+        return JSON.stringify({
+          sourceType: "OCR Văn bản (" + sourceLabel + ")",
+          text
+        });
+      }
+
+      async function scanVideoFrame(videoId, sourceLabel) {
+        const video = document.getElementById(videoId);
+        if (!video || !video.videoWidth || !video.videoHeight) {
+          return JSON.stringify({ sourceType: sourceLabel || "Camera Laptop", text: "" });
+        }
+
+        // Cắt đúng vùng trung tâm khung ngắm (78% x 66%) để loại bỏ rác nền bàn/phòng và phóng nét chữ!
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const cropW = Math.round(vw * 0.78);
+        const cropH = Math.round(vh * 0.66);
+        const cropX = Math.round((vw - cropW) / 2);
+        const cropY = Math.round((vh - cropH) / 2);
+
+        const targetW = Math.min(1280, Math.max(720, Math.round(cropW * 1.35)));
+        const targetH = Math.round((cropH / cropW) * targetW);
+
+        const canvas = document.createElement("canvas");
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, targetW, targetH);
+
+        return await decodeCanvas(canvas, sourceLabel || "Camera Laptop");
+      }
+
+      async function scanImageDataUrl(dataUrl) {
+        return await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = async () => {
+            try {
+              const maxW = 1400;
+              const scale = Math.min(1.5, maxW / Math.max(1, img.width));
+              const canvas = document.createElement("canvas");
+              canvas.width = Math.max(320, Math.round(img.width * scale));
+              canvas.height = Math.max(240, Math.round(img.height * scale));
+              const ctx = canvas.getContext("2d", { willReadFrequently: true });
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              resolve(await decodeCanvas(canvas, "Ảnh tải lên"));
+            } catch (err) {
+              reject(err);
+            }
+          };
+          img.onerror = () => reject(new Error("Không đọc được file ảnh vừa chọn."));
+          img.src = dataUrl;
+        });
+      }
+
+      return { startCamera, stopCamera, scanVideoFrame, scanImageDataUrl };
+    })();
+  </script>
+</head>
+<body>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

@@ -132,6 +132,15 @@ public class OcrScanPushRequest
     [StringLength(200)]
     public string? CargoDescription { get; set; }
 
+    [StringLength(150)]
+    public string? CustomerName { get; set; }
+
+    [StringLength(250)]
+    public string? DeliveryAddress { get; set; }
+
+    [StringLength(20)]
+    public string? CustomerPhone { get; set; }
+
     [Range(1, 5000)]
     public decimal? CargoWeightKg { get; set; }
 
@@ -150,6 +159,9 @@ public class OcrScanPushResponse
     public string VehiclePlate { get; set; } = string.Empty;
     public string BranchCode { get; set; } = string.Empty;
     public string BranchName { get; set; } = string.Empty;
+    public string CustomerName { get; set; } = string.Empty;
+    public string DeliveryAddress { get; set; } = string.Empty;
+    public string CustomerPhone { get; set; } = string.Empty;
     public string CargoDescription { get; set; } = string.Empty;
     public decimal CargoWeightKg { get; set; }
     public DateTimeOffset RecordedAtUtc { get; set; }

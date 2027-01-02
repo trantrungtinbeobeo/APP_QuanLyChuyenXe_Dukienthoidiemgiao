@@ -92,9 +92,13 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
-app.UseHttpsRedirection();
-
+// Bật CORS trước HTTPS redirection để Flutter Web (http://localhost:5296) và điện thoại LAN không bị lỗi CORS preflight 307
 app.UseCors("AllowFrontend");
+
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
 
 app.UseStaticFiles(new StaticFileOptions
 {

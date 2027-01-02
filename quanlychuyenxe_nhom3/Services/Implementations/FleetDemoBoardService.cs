@@ -933,9 +933,15 @@ public class FleetDemoBoardService(
             TripId = trip.Id,
             StopSequence = nextSeq,
             DistrictId = district.Id,
-            CustomerName = branch.BranchTitle,
-            CustomerPhone = branch.Code == "Q9" ? "0903100009" : branch.Code == "Q1" ? "0903100001" : "0903100012",
-            DeliveryAddress = branch.Address,
+            CustomerName = string.IsNullOrWhiteSpace(request.CustomerName)
+                ? branch.BranchTitle
+                : request.CustomerName.Trim(),
+            CustomerPhone = string.IsNullOrWhiteSpace(request.CustomerPhone)
+                ? (branch.Code == "Q9" ? "0903100009" : branch.Code == "Q1" ? "0903100001" : "0903100012")
+                : request.CustomerPhone.Trim(),
+            DeliveryAddress = string.IsNullOrWhiteSpace(request.DeliveryAddress)
+                ? branch.Address
+                : request.DeliveryAddress.Trim(),
             DeliveryLat = branch.Lat,
             DeliveryLng = branch.Lng,
             CargoDescription = string.IsNullOrWhiteSpace(request.CargoDescription)

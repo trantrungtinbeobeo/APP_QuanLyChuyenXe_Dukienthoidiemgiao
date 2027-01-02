@@ -328,7 +328,7 @@ public class WarehousePortalService(
         var vehicles = await db.Vehicles.AsNoTracking().OrderBy(v => v.Id).ToListAsync(cancellationToken);
 
         var driverMatchedInText = FindDriverInText(
-            RemoveDiacritics(jsonDriver ?? rawText).ToLowerInvariant(),
+            jsonDriver ?? rawText,
             drivers,
             vehicles);
 
@@ -352,13 +352,20 @@ public class WarehousePortalService(
         if (effectiveBranch is null)
         {
             return ServiceResult<OcrScanPushResponse>.ValidationError(
-                "Nội dung quét KHÔNG phải nhãn đơn hàng hợp lệ: chưa nhận diện được chi nhánh giao hàng (Quận 9, Quận 1 hoặc Quận 12). Hệ thống đã từ chối lưu!");
+                "Nội dung quét KHÔNG phải nhãn đơn hàng hợp lệ: chưa nhận diện được Quận/Chi nhánh giao hàng (Quận 9, Quận 1 hoặc Quận 12). Hệ thống đã từ chối lưu!");
+        }
+
+        // BẮT BUỘC phải có TÊN TÀI XẾ khớp hệ thống trên phiếu/hóa đơn (không dựa vào mỗi Quận!)
+        if (driverMatchedInText is null && !request.DriverId.HasValue)
+        {
+            return ServiceResult<OcrScanPushResponse>.ValidationError(
+                $"Đã nhận diện khu vực {effectiveBranch}, nhưng phiếu KHÔNG có tên Tài xế phụ trách! Hệ thống yêu cầu phải có cả Quận giao và Tên tài xế hợp lệ.");
         }
 
         if (signalCount < 2)
         {
             return ServiceResult<OcrScanPushResponse>.ValidationError(
-                "Nội dung quét không đủ thông tin của đơn hàng giao nguyên liệu cà phê (cần có Chi nhánh Q.9/Q.1/Q.12 kèm tên Tài xế hoặc tên nguyên liệu/mã đơn). Hệ thống đã từ chối lưu!");
+                "Nội dung quét không đủ thông tin của hóa đơn giao nguyên liệu cà phê (bắt buộc có Quận giao Q.9/Q.1/Q.12 kèm Tên tài xế phụ trách). Hệ thống đã từ chối lưu!");
         }
 
         var matchedDriver = request.DriverId.HasValue
@@ -368,20 +375,23 @@ public class WarehousePortalService(
         if (matchedDriver is null)
         {
             return ServiceResult<OcrScanPushResponse>.ValidationError(
-                $"Đã nhận diện chi nhánh {effectiveBranch}, nhưng nhãn quét chưa có tên tài xế thuộc hệ thống. Vui lòng chọn tài xế hoặc chụp rõ tên tài xế trước khi xác nhận!");
+                $"Không tìm thấy tài xế hợp lệ cho khu vực {effectiveBranch}. Vui lòng kiểm tra lại tên tài xế trên hóa đơn!");
         }
 
         var driverIdx = Math.Max(0, drivers.FindIndex(d => d.Id == matchedDriver.Id));
         var vehiclePlate = driverIdx < vehicles.Count ? vehicles[driverIdx].LicensePlate : "--";
         var branchCode = effectiveBranch;
 
-        // 3. Trích xuất khối lượng (VD: "30kg", "25 kg") & mô tả nguyên liệu
+        // 3. Trích xuất khối lượng (VD: "30kg", "25 kg") & mô tả nguyên liệu (lọc bỏ dòng rác không liên quan)
         var weightKg = request.CargoWeightKg ?? jsonWeight ?? ExtractWeightKg(rawText) ?? 180m;
+        var filteredCargo = ExtractCleanCargoLines(rawText);
         var cargoDesc = !string.IsNullOrWhiteSpace(request.CargoDescription)
             ? request.CargoDescription.Trim()
             : !string.IsNullOrWhiteSpace(jsonCargo)
                 ? jsonCargo.Trim()
-                : $"[OCR] {rawText}"[..Math.Min(195, rawText.Length + 6)];
+                : !string.IsNullOrWhiteSpace(filteredCargo)
+                    ? filteredCargo[..Math.Min(195, filteredCargo.Length)]
+                    : $"[OCR] {rawText}"[..Math.Min(195, rawText.Length + 6)];
 
         // 4. Đẩy đơn trực tiếp vào PostgreSQL qua dịch vụ chuẩn FleetDemoBoardService
         var pushRes = await fleetBoardService.PushOrderToDriverAsync(
@@ -389,6 +399,9 @@ public class WarehousePortalService(
             {
                 DriverId = matchedDriver.Id,
                 BranchCode = branchCode,
+                CustomerName = request.CustomerName,
+                DeliveryAddress = request.DeliveryAddress,
+                CustomerPhone = request.CustomerPhone,
                 CargoDescription = cargoDesc,
                 CargoWeightKg = Math.Clamp(weightKg, 5m, 5000m),
                 DepotLat = request.DepotLat,
@@ -413,12 +426,15 @@ public class WarehousePortalService(
             VehiclePlate = vehiclePlate,
             BranchCode = branchCode,
             BranchName = createdOrder.DistrictName ?? branchCode,
+            CustomerName = createdOrder.CustomerName,
+            DeliveryAddress = createdOrder.DeliveryAddress,
+            CustomerPhone = createdOrder.CustomerPhone,
             CargoDescription = createdOrder.CargoDescription,
             CargoWeightKg = createdOrder.CargoWeightKg,
             RecordedAtUtc = createdOrder.CreatedAt,
             RecordedDateVn = vnNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             RecordedTimeVn = vnNow.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-            ParsedSummary = $"Nhận diện: Tài xế {matchedDriver.FullName} • Chi nhánh {createdOrder.DistrictName ?? branchCode} • {createdOrder.CargoWeightKg:0.#} kg lúc {vnNow:HH:mm dd/MM}"
+            ParsedSummary = $"Hóa đơn {createdOrder.OrderCode}: {createdOrder.CustomerName} ({createdOrder.DistrictName ?? branchCode}) • Tài xế {matchedDriver.FullName} • {createdOrder.CargoWeightKg:0.#} kg lúc {vnNow:HH:mm dd/MM}"
         };
 
         // 5. Bắn SignalR realtime cập nhật Lịch biểu ngày hôm đó trên Web Quản lý kho & App Tài xế
@@ -505,47 +521,76 @@ public class WarehousePortalService(
     }
 
     private static Driver? FindDriverInText(
-        string normalizedLower,
+        string rawText,
         List<Driver> drivers,
         List<Vehicle> vehicles)
     {
-        if (string.IsNullOrWhiteSpace(normalizedLower)) return null;
+        if (string.IsNullOrWhiteSpace(rawText)) return null;
 
-        // 1. Khớp tên đầy đủ hoặc tên gọi của tài xế trong DB
-        foreach (var d in drivers)
-        {
-            var normFull = RemoveDiacritics(d.FullName).ToLowerInvariant();
-            var lastName = normFull.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? normFull;
-            if (normalizedLower.Contains(normFull, StringComparison.Ordinal) ||
-                Regex.IsMatch(normalizedLower, $@"\b{Regex.Escape(lastName)}\b"))
-            {
-                return d;
-            }
-        }
+        // Loại trừ các từ đồng âm tiếng Việt dễ gây nhận nhầm tên tài xế (Việt Nam/năm -> Nam, bao cà phê/bảo quản -> Bảo, tuần -> Tuấn)
+        var cleanedRaw = Regex.Replace(
+            rawText.ToLowerInvariant(),
+            @"\b(việt\s*nam|miền\s*nam|đông\s*nam|tây\s*nam|phía\s*nam|nam\s*sài\s*gòn|năm\s*\d*|hàng\s*năm|mỗi\s*năm|nằm|thông\s*báo|đảm\s*bảo|bảo\s*quản|bảo\s*hành|báo\s*giá|tuần\s*này|hàng\s*tuần|hùng\s*vương)\b",
+            " ");
+        cleanedRaw = Regex.Replace(
+            cleanedRaw,
+            @"\b\d+\s*bao\b|\bbao\s+(?:cà\s*phê|cafe|đường|hạt|đá|bột|ly|nilon)\b",
+            " ");
 
-        // 2. Khớp biển số xe (VD: 51C-456.78 hoặc 51C45678)
+        var normalizedLower = RemoveDiacritics(cleanedRaw).ToLowerInvariant();
         var compactText = Regex.Replace(normalizedLower, @"[\s\-\.]", "");
-        for (int i = 0; i < Math.Min(drivers.Count, vehicles.Count); i++)
+
+        Driver? bestDriver = null;
+        var bestScore = 0;
+
+        for (int i = 0; i < drivers.Count; i++)
         {
-            var plateCompact = Regex.Replace(vehicles[i].LicensePlate.ToLowerInvariant(), @"[\s\-\.]", "");
-            if (plateCompact.Length >= 6 && compactText.Contains(plateCompact, StringComparison.Ordinal))
+            var d = drivers[i];
+            var normFull = RemoveDiacritics(d.FullName).ToLowerInvariant();
+            var accentedLast = d.FullName.ToLowerInvariant()
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? normFull;
+            var normLast = RemoveDiacritics(accentedLast).ToLowerInvariant();
+            var plateCompact = i < vehicles.Count
+                ? Regex.Replace(vehicles[i].LicensePlate.ToLowerInvariant(), @"[\s\-\.]", "")
+                : string.Empty;
+
+            var score = 0;
+
+            if (normalizedLower.Contains(normFull, StringComparison.Ordinal) ||
+                (plateCompact.Length >= 6 && compactText.Contains(plateCompact, StringComparison.Ordinal)))
             {
-                return drivers[i];
+                score = 100;
+            }
+
+            var contextPattern = $@"(?:tai\s*xe|tx|don\s*cho|giao\s*cho|nguoi\s*giao|shipper|cho\s*anh|cho\s*chu|cho|anh|chu)\s*[:\-]?\s*{Regex.Escape(normLast)}\b";
+            if (score < 85 && Regex.IsMatch(normalizedLower, contextPattern))
+            {
+                score = 85;
+            }
+
+            if (score < 65 && Regex.IsMatch(cleanedRaw, $@"(?<![\p{{L}}]){Regex.Escape(accentedLast)}(?![\p{{L}}])"))
+            {
+                score = 65;
+            }
+
+            if (score < 45 && Regex.IsMatch(normalizedLower, $@"\b{Regex.Escape(normLast)}\b"))
+            {
+                score = 45;
+            }
+
+            if (score < 40 && Regex.IsMatch(normalizedLower, $@"\b(?:xe|driver|tai\s*xe)\s*{i + 1}\b"))
+            {
+                score = 40;
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestDriver = d;
             }
         }
 
-        // 3. Khớp "xe 1".."xe 4" hoặc "driver1".."driver4"
-        var idxMatch = Regex.Match(normalizedLower, @"\b(?:xe|driver|tai\s*xe)\s*([1-4])\b");
-        if (idxMatch.Success && int.TryParse(idxMatch.Groups[1].Value, out var oneBased))
-        {
-            var idx = oneBased - 1;
-            if (idx >= 0 && idx < drivers.Count)
-            {
-                return drivers[idx];
-            }
-        }
-
-        return null;
+        return bestDriver;
     }
 
     private static string? NormalizeExplicitBranchCode(string? branchCode)
@@ -571,15 +616,42 @@ public class WarehousePortalService(
             @"\b(ca\s*phe|cafe|coffee|arabica|robusta|espresso|phin|sua\s*tuoi|sua\s*dac|sua\s*yen\s*mach|sua|syrup|siro|tra\s*o\s*long|o\s*long|matcha|tran\s*chau|bot|ly\s*giay|ly\s*nhua|ong\s*hut|nap\s*cau|nguyen\s*lieu|thung|don\s*hang|giao\s*hang|giao|chi\s*nhanh|tai\s*xe|kho|quan\s*ca\s*phe|tiem\s*cafe|ord-[a-z0-9-]+)\b|\d+(?:[.,]\d+)?\s*kg\b");
     }
 
+    private static string ExtractCleanCargoLines(string rawText)
+    {
+        var lines = rawText
+            .Split(['\r', '\n', '|', ';'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => l.Length >= 3);
+
+        var kept = new List<string>();
+        foreach (var line in lines)
+        {
+            var norm = RemoveDiacritics(line).ToLowerInvariant();
+            if (Regex.IsMatch(norm, @"\b(cam on|hen gap lai|wifi|pass|mat khau|hotline|cskh|ky ten|tong tien|thanh tien|vat|hoa don ban le|phieu tinh tien)\b"))
+            {
+                continue;
+            }
+            if (Regex.IsMatch(norm, @"\b(ca\s*phe|cafe|coffee|arabica|robusta|espresso|phin|sua|syrup|siro|tra|o\s*long|matcha|tran\s*chau|bot|ly|ong\s*hut|nap|nguyen\s*lieu|thung|bich|goi|hop|bao)\b|\d+(?:[.,]\d+)?\s*kg\b"))
+            {
+                kept.Add(line);
+            }
+        }
+        return string.Join(", ", kept);
+    }
+
     private static decimal? ExtractWeightKg(string text)
     {
-        var match = Regex.Match(text, @"(\d+(?:[.,]\d+)?)\s*kg\b", RegexOptions.IgnoreCase);
-        if (match.Success &&
-            decimal.TryParse(match.Groups[1].Value.Replace(',', '.'), NumberStyles.Any, CultureInfo.InvariantCulture, out var val))
+        var matches = Regex.Matches(text, @"(\d+(?:[.,]\d+)?)\s*kg\b", RegexOptions.IgnoreCase);
+        if (matches.Count == 0) return null;
+        decimal sum = 0m;
+        foreach (Match match in matches)
         {
-            return val;
+            if (decimal.TryParse(match.Groups[1].Value.Replace(',', '.'), NumberStyles.Any, CultureInfo.InvariantCulture, out var val))
+            {
+                sum += val;
+            }
         }
-        return null;
+        return sum > 0 ? sum : null;
     }
 
     private static string RemoveDiacritics(string text)

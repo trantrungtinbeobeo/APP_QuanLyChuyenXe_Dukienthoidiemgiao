@@ -168,6 +168,15 @@ public class QuickPushBranchOrderRequest
     [StringLength(200)]
     public string? CargoDescription { get; set; }
 
+    [StringLength(150)]
+    public string? CustomerName { get; set; }
+
+    [StringLength(250)]
+    public string? DeliveryAddress { get; set; }
+
+    [StringLength(20)]
+    public string? CustomerPhone { get; set; }
+
     [Range(5, 5000)]
     public decimal CargoWeightKg { get; set; } = 180m;
 

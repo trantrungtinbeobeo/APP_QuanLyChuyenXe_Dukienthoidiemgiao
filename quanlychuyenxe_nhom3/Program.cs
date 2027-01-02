@@ -9,6 +9,9 @@ using quanlychuyenxe_nhom3.Services.Interfaces;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Cho phép nạp thêm file cấu hình bí mật riêng của máy (không bao giờ đẩy lên GitHub)
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
+
 // Add services to the container.
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
@@ -36,8 +39,14 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 // Cấu hình OSRM Routing miễn phí + Cache 2 lớp (RAM tự xóa theo TTL -> PostgreSQL)
 builder.Services.Configure<RoutingOptions>(builder.Configuration.GetSection(RoutingOptions.SectionName));
 builder.Services.AddSingleton<RouteMemoryCache>();
+builder.Services.AddSingleton<MapTileMemoryCache>();
 builder.Services.AddHttpClient<IRoutingService, OsrmRoutingService>(client =>
 {
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("QuanLyChuyenXeNhom3/1.0");
+});
+builder.Services.AddHttpClient("TomTomProxy", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(8);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("QuanLyChuyenXeNhom3/1.0");
 });
 

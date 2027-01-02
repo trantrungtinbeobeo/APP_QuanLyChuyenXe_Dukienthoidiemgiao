@@ -87,12 +87,66 @@ public class StartDriverToPinRequest
 
     [StringLength(200)]
     public string? DestLabel { get; set; }
+
+    /// <summary>
+    /// Nếu true (khi người dùng bấm nút Làm mới giao thông trên bản đồ), bỏ qua RAM cache để đọc lưu lượng thực tế mới nhất.
+    /// </summary>
+    public bool ForceRefresh { get; set; }
 }
 
 public class StartDriverTripResponse
 {
     public TripDetailResponse Trip { get; set; } = null!;
     public ComputedRouteResult? Route { get; set; }
+}
+
+/// <summary>
+/// Giai đoạn 1: Xem trước lộ trình & ước tính thời gian chuẩn lưu lượng thực tế TRƯỚC khi xe xuất phát (chưa bật EMA).
+/// </summary>
+public class PreviewDriverRouteRequest
+{
+    [Range(-90.0, 90.0)]
+    public double DepotLat { get; set; }
+
+    [Range(-180.0, 180.0)]
+    public double DepotLng { get; set; }
+
+    [StringLength(250)]
+    public string? DepotAddress { get; set; }
+
+    /// <summary>
+    /// Nếu có truyền tọa độ đích (từ bước ghim điểm trên bản đồ) sẽ lưu đích tạm cho chuyến chờ xuất phát.
+    /// Nếu bỏ trống sẽ lấy theo danh sách đơn hàng hiện có của tài xế.
+    /// </summary>
+    [Range(-90.0, 90.0)]
+    public double? DestLat { get; set; }
+
+    [Range(-180.0, 180.0)]
+    public double? DestLng { get; set; }
+
+    [StringLength(200)]
+    public string? DestLabel { get; set; }
+
+    /// <summary>
+    /// Nếu true (khi người dùng bấm nút Làm mới giao thông trên bản đồ), bỏ qua RAM cache để đọc lưu lượng thực tế mới nhất.
+    /// </summary>
+    public bool ForceRefresh { get; set; }
+}
+
+public class PreviewDriverRouteResponse
+{
+    public int DriverId { get; set; }
+    public string DriverName { get; set; } = string.Empty;
+    public string VehiclePlate { get; set; } = string.Empty;
+    public string DestinationLabel { get; set; } = string.Empty;
+    public double DestinationLat { get; set; }
+    public double DestinationLng { get; set; }
+    public double DistanceKm { get; set; }
+    public int EstimatedDurationMinutes { get; set; }
+    public int TrafficDelayMinutes { get; set; }
+    public DateTimeOffset EstimatedArrivalUtc { get; set; }
+    public string Provider { get; set; } = string.Empty;
+    public ComputedRouteResult Route { get; set; } = null!;
 }
 
 /// <summary>

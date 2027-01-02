@@ -12,6 +12,11 @@ public interface IFleetDemoBoardService
         double? depotLng,
         CancellationToken cancellationToken = default);
 
+    Task<ServiceResult<PreviewDriverRouteResponse>> PreviewDriverRouteAsync(
+        int driverId,
+        PreviewDriverRouteRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<ServiceResult<StartDriverTripResponse>> StartDriverTripFromDepotAsync(
         int driverId,
         StartDriverTripRequest request,

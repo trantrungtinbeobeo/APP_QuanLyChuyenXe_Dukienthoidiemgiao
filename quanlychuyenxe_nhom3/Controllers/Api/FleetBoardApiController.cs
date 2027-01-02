@@ -24,6 +24,13 @@ public class FleetBoardApiController(IFleetDemoBoardService fleetBoardService) :
         return Ok(new { success = true, data });
     }
 
+    [HttpPost("drivers/{driverId:int}/preview-route")]
+    public async Task<IActionResult> PreviewDriverRoute(
+        int driverId,
+        [FromBody] PreviewDriverRouteRequest request,
+        CancellationToken cancellationToken)
+        => FromServiceResult(await fleetBoardService.PreviewDriverRouteAsync(driverId, request, cancellationToken));
+
     [HttpPost("drivers/{driverId:int}/start")]
     public async Task<IActionResult> StartDriverTrip(
         int driverId,

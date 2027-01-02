@@ -512,6 +512,11 @@ body {
   filter: saturate(0.9) contrast(1.04) brightness(1.01);
 }
 
+/* Tông sáng dịu kiểu OSM Hiện đại dành cho chế độ TomTom Sáng */
+.map-card.map-tomtom-clean .leaflet-tile-pane {
+  filter: saturate(0.85) contrast(1.05) brightness(1.03);
+}
+
 /* Icon địa điểm thực tế Việt Nam (Bệnh viện, Trường học, Siêu thị, Cà phê) */
 .poi-badge-marker {
   display: inline-flex;
@@ -585,6 +590,150 @@ body {
   background: var(--brand-soft);
   color: var(--brand-dark);
   border-color: var(--brand);
+}
+
+/* Dropdown chọn nền bản đồ (TomTom API / OSM / Esri) & Lớp lưu lượng thật */
+.map-style-picker {
+  position: relative;
+}
+
+.map-style-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 248px;
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.map-style-group-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 3px 6px 2px;
+}
+
+.map-style-option {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  transition: background 0.15s ease;
+}
+
+.map-style-option:hover {
+  background: #f1f5f9;
+}
+
+.map-style-option.active {
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  font-weight: 700;
+}
+
+.map-key-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.map-key-badge.ready {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.map-style-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  background: #f8fafc;
+  margin-top: 2px;
+}
+
+.map-style-toggle-row:hover {
+  background: #f1f5f9;
+}
+
+.map-style-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 5px 4px;
+}
+
+.map-card.map-dark-mode .map-style-dropdown {
+  background: rgba(15, 23, 42, 0.96);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+.map-card.map-dark-mode .map-style-option,
+.map-card.map-dark-mode .map-style-toggle-row {
+  color: #f8fafc;
+}
+
+.map-card.map-dark-mode .map-style-option:hover,
+.map-card.map-dark-mode .map-style-toggle-row {
+  background: rgba(30, 41, 59, 0.85);
+}
+
+/* Chỉ báo đang tải lộ trình nổi giữa phía trên bản đồ */
+.map-loading-badge {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 650;
+  background: rgba(15, 23, 42, 0.9);
+  color: #fff;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+}
+
+.loading-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #2dd4bf;
+  border-radius: 50%;
+  animation: spin360 0.75s linear infinite;
+}
+
+@keyframes spin360 {
+  to { transform: rotate(360deg); }
 }
 
 .map-top-controls {

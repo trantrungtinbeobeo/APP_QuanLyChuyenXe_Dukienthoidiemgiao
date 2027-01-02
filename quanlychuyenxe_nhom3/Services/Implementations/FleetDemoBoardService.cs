@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using quanlychuyenxe_nhom3.Data;
 using quanlychuyenxe_nhom3.DTOs.Common;
+using quanlychuyenxe_nhom3.DTOs.Routes;
 using quanlychuyenxe_nhom3.DTOs.Simulation;
 using quanlychuyenxe_nhom3.DTOs.Tracking;
 using quanlychuyenxe_nhom3.DTOs.Trips;
@@ -220,6 +221,265 @@ public class FleetDemoBoardService(
         };
     }
 
+    public async Task<ServiceResult<PreviewDriverRouteResponse>> PreviewDriverRouteAsync(
+        int driverId,
+        PreviewDriverRouteRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var driver = await db.Drivers.AsNoTracking().FirstOrDefaultAsync(d => d.Id == driverId, cancellationToken);
+        if (driver is null)
+        {
+            return ServiceResult<PreviewDriverRouteResponse>.NotFound($"Không tìm thấy tài xế mã {driverId}.");
+        }
+
+        var activeAssigns = await db.TripAssignments
+            .Where(a => a.DriverId == driverId && a.IsActive)
+            .OrderByDescending(a => a.AssignedAt)
+            .ToListAsync(cancellationToken);
+
+        Trip? trip = null;
+        TripAssignment? assign = null;
+        foreach (var a in activeAssigns)
+        {
+            var t = await db.Trips
+                .Include(x => x.Orders)
+                    .ThenInclude(o => o.District)
+                .FirstOrDefaultAsync(x => x.Id == a.TripId && x.Status != TripStatus.Completed && x.Status != TripStatus.Cancelled, cancellationToken);
+            if (t is not null)
+            {
+                trip = t;
+                assign = a;
+                break;
+            }
+        }
+
+        var vehiclePlate = "Chưa gán xe";
+        if (assign is not null)
+        {
+            vehiclePlate = await db.Vehicles.AsNoTracking()
+                .Where(v => v.Id == assign.VehicleId)
+                .Select(v => v.LicensePlate)
+                .FirstOrDefaultAsync(cancellationToken) ?? vehiclePlate;
+        }
+
+        var waypoints = new List<GeoCoordinate>
+        {
+            new()
+            {
+                Lat = request.DepotLat,
+                Lng = request.DepotLng,
+                Label = string.IsNullOrWhiteSpace(request.DepotAddress) ? DbSeeder.DefaultDepotAddress : request.DepotAddress.Trim()
+            }
+        };
+
+        string destLabel;
+        double destLat;
+        double destLng;
+
+        // Nếu người dùng vừa ghim điểm đích mới trên bản đồ -> lưu điểm đích chờ xuất phát (GIỮ trạng thái Scheduled, CHƯA bật InProgress / EMA!)
+        if (request.DestLat.HasValue && request.DestLng.HasValue)
+        {
+            var districts = await db.Districts.ToListAsync(cancellationToken);
+            var nearestDistrict = districts
+                .OrderBy(d => Math.Pow(d.CenterLat - request.DestLat.Value, 2) + Math.Pow(d.CenterLng - request.DestLng.Value, 2))
+                .FirstOrDefault();
+
+            if (nearestDistrict is null)
+            {
+                nearestDistrict = new District
+                {
+                    Code = "Q1",
+                    Name = "Quận 1",
+                    City = "TP. Hồ Chí Minh",
+                    DirectionZone = "Center",
+                    CenterLat = request.DestLat.Value,
+                    CenterLng = request.DestLng.Value
+                };
+                db.Districts.Add(nearestDistrict);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            // Không gọi thêm OSRM Nearest (gây chậm 4-6s) vì TomTom/OSRM Routing tự hút điểm lên mặt đường gần nhất ngay trong 1 lượt gọi!
+            destLat = Math.Round(request.DestLat.Value, 6);
+            destLng = Math.Round(request.DestLng.Value, 6);
+
+            destLabel = string.IsNullOrWhiteSpace(request.DestLabel)
+                ? $"Điểm giao tại {nearestDistrict.Name} ({destLat:F4}, {destLng:F4})"
+                : request.DestLabel.Trim();
+
+            var nowUtc = DateTimeOffset.UtcNow;
+
+            if (trip is null)
+            {
+                var allDrivers = await db.Drivers.AsNoTracking().OrderBy(d => d.Id).ToListAsync(cancellationToken);
+                var allVehicles = await db.Vehicles.AsNoTracking().OrderBy(v => v.Id).ToListAsync(cancellationToken);
+                var idx = Math.Max(0, allDrivers.FindIndex(d => d.Id == driverId));
+                var vehicle = idx < allVehicles.Count ? allVehicles[idx] : allVehicles.First();
+                vehiclePlate = vehicle.LicensePlate;
+
+                var count = await db.Trips.CountAsync(cancellationToken);
+                var tripCode = $"TR-PIN-{count + 1:000}";
+                while (await db.Trips.AsNoTracking().AnyAsync(t => t.TripCode == tripCode, cancellationToken))
+                {
+                    count++;
+                    tripCode = $"TR-PIN-{count + 1:000}";
+                }
+
+                trip = new Trip
+                {
+                    TripCode = tripCode,
+                    PrimaryDistrictId = nearestDistrict.Id,
+                    OriginAddress = request.DepotAddress ?? DbSeeder.DefaultDepotAddress,
+                    OriginLat = request.DepotLat,
+                    OriginLng = request.DepotLng,
+                    DestinationAddress = destLabel,
+                    DestinationLat = destLat,
+                    DestinationLng = destLng,
+                    PlannedDepartureTime = nowUtc,
+                    EstimatedArrivalTime = nowUtc.AddMinutes(20),
+                    PlannedDistanceKm = 5.0m,
+                    EstimatedDurationMinutes = 20,
+                    Status = TripStatus.Scheduled,
+                    CreatedAt = nowUtc
+                };
+                db.Trips.Add(trip);
+                await db.SaveChangesAsync(cancellationToken);
+
+                db.TripAssignments.Add(new TripAssignment
+                {
+                    TripId = trip.Id,
+                    VehicleId = vehicle.Id,
+                    DriverId = driver.Id,
+                    ShiftStart = nowUtc,
+                    ShiftEnd = nowUtc.AddHours(2),
+                    AssignedAt = nowUtc,
+                    IsActive = true
+                });
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            // Cập nhật đơn chờ giao thành điểm ghim mới (trạng thái vẫn là Assigned - chờ tài xế bấm Xuất phát!)
+            var pendingOrders = trip.Orders
+                .Where(o => o.Status is not (OrderStatus.Delivered or OrderStatus.Failed))
+                .ToList();
+
+            if (pendingOrders.Count > 0)
+            {
+                var primary = pendingOrders[0];
+                primary.CustomerName = $"Chi nhánh Cà phê • {nearestDistrict.Name} (Điểm ghim)";
+                primary.DeliveryAddress = destLabel;
+                primary.DeliveryLat = destLat;
+                primary.DeliveryLng = destLng;
+                primary.DistrictId = nearestDistrict.Id;
+                primary.StopSequence = 1;
+                if (trip.Status != TripStatus.InProgress) primary.Status = OrderStatus.Assigned;
+            }
+            else
+            {
+                var ordCount = await db.ShipmentOrders.CountAsync(cancellationToken);
+                var orderCode = $"ORD-PIN-{ordCount + 1:000}";
+                while (await db.ShipmentOrders.AsNoTracking().AnyAsync(o => o.OrderCode == orderCode, cancellationToken))
+                {
+                    ordCount++;
+                    orderCode = $"ORD-PIN-{ordCount + 1:000}";
+                }
+
+                db.ShipmentOrders.Add(new ShipmentOrder
+                {
+                    OrderCode = orderCode,
+                    TripId = trip.Id,
+                    StopSequence = 1,
+                    DistrictId = nearestDistrict.Id,
+                    CustomerName = $"Chi nhánh Cà phê • {nearestDistrict.Name} (Điểm ghim)",
+                    CustomerPhone = "0903999888",
+                    DeliveryAddress = destLabel,
+                    DeliveryLat = destLat,
+                    DeliveryLng = destLng,
+                    CargoDescription = "25kg hạt cà phê rang xay, 10 thùng sữa tươi, 5 thùng ly giấy",
+                    CargoWeightKg = 190m,
+                    Status = OrderStatus.Assigned,
+                    CreatedAt = nowUtc
+                });
+            }
+
+            trip.OriginLat = request.DepotLat;
+            trip.OriginLng = request.DepotLng;
+            trip.OriginAddress = request.DepotAddress ?? DbSeeder.DefaultDepotAddress;
+            trip.DestinationAddress = destLabel;
+            trip.DestinationLat = destLat;
+            trip.DestinationLng = destLng;
+            trip.PrimaryDistrictId = nearestDistrict.Id;
+            // Xóa cache cũ để tuyến mới tính đúng từ Kho mới -> điểm ghim mới
+            trip.CachedPolylineJson = null;
+            trip.BaseDistanceMeters = null;
+            trip.BaseDurationSeconds = null;
+            trip.RouteCachedAtUtc = null;
+            routingService.InvalidateTripMemoryCache(trip.Id);
+            await db.SaveChangesAsync(cancellationToken);
+
+            waypoints.Add(new GeoCoordinate { Lat = destLat, Lng = destLng, Label = destLabel });
+        }
+        else
+        {
+            var pendingOrders = trip?.Orders
+                .Where(o => o.Status is not (OrderStatus.Delivered or OrderStatus.Failed))
+                .ToList() ?? [];
+
+            if (pendingOrders.Count == 0)
+            {
+                return ServiceResult<PreviewDriverRouteResponse>.ValidationError(
+                    $"Tài xế '{driver.FullName}' hiện chưa có đơn hàng để ước tính lộ trình.");
+            }
+
+            var ordered = OrderByNearestFromDepot(request.DepotLat, request.DepotLng, pendingOrders);
+            foreach (var stop in ordered)
+            {
+                waypoints.Add(new GeoCoordinate
+                {
+                    Lat = stop.DeliveryLat,
+                    Lng = stop.DeliveryLng,
+                    Label = stop.DeliveryAddress,
+                    OrderId = stop.Id,
+                    StopSequence = stop.StopSequence
+                });
+            }
+
+            var last = ordered[^1];
+            destLabel = last.CustomerName;
+            destLat = last.DeliveryLat;
+            destLng = last.DeliveryLng;
+        }
+
+        // Gọi Routing API (TomTom Traffic nếu có key, dự phòng OSRM hiệu chỉnh VN) để lấy ước tính & tình trạng đông đúc thực tế
+        var route = await routingService.GetRouteAsync(waypoints, forceRefresh: request.ForceRefresh, cancellationToken);
+        var effSecs = Math.Max(60, route.EffectiveDurationSeconds);
+        var estMins = (int)Math.Ceiling(effSecs / 60.0);
+        var delayMins = Math.Max(0, (int)Math.Round(route.DelaySeconds / 60.0));
+
+        if (trip is not null && trip.Status != TripStatus.InProgress)
+        {
+            trip.PlannedDistanceKm = Math.Round((decimal)(route.TotalDistanceMeters / 1000.0), 2, MidpointRounding.AwayFromZero);
+            trip.EstimatedDurationMinutes = estMins;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return ServiceResult<PreviewDriverRouteResponse>.Ok(new PreviewDriverRouteResponse
+        {
+            DriverId = driver.Id,
+            DriverName = driver.FullName,
+            VehiclePlate = vehiclePlate,
+            DestinationLabel = destLabel,
+            DestinationLat = Math.Round(destLat, 6),
+            DestinationLng = Math.Round(destLng, 6),
+            DistanceKm = Math.Round(route.TotalDistanceMeters / 1000.0, 2),
+            EstimatedDurationMinutes = estMins,
+            TrafficDelayMinutes = delayMins,
+            EstimatedArrivalUtc = DateTimeOffset.UtcNow.AddSeconds(effSecs),
+            Provider = route.Provider,
+            Route = route
+        });
+    }
+
     public async Task<ServiceResult<StartDriverTripResponse>> StartDriverTripFromDepotAsync(
         int driverId,
         StartDriverTripRequest request,
@@ -321,8 +581,8 @@ public class FleetDemoBoardService(
 
         await db.SaveChangesAsync(cancellationToken);
 
-        // Gọi OSRM 1 lần từ vị trí hiện tại tới các chi nhánh trong đơn và lưu cache
-        var routeRes = await routingService.GetOrCacheTripRouteAsync(trip.Id, forceReroute: true, cancellationToken);
+        // Lấy tuyến từ vị trí Kho hiện tại tới các điểm giao (tái sử dụng ngay cache RAM từ bước Ước tính tuyến nếu vừa xem trước -> 0ms!)
+        var routeRes = await routingService.GetOrCacheTripRouteAsync(trip.Id, forceReroute: false, cancellationToken);
         if (!routeRes.IsSuccess || routeRes.Data is null)
         {
             return ServiceResult<StartDriverTripResponse>.ValidationError("Không thể tính tuyến đường OSRM cho chuyến xe.");
@@ -366,7 +626,7 @@ public class FleetDemoBoardService(
 
         return ServiceResult<StartDriverTripResponse>.Ok(
             new StartDriverTripResponse { Trip = detailRes.Data, Route = route },
-            $"Tài xế '{driver.FullName}' đã bắt đầu chuyến {trip.TripCode} từ vị trí hiện tại ({route.Provider}).");
+            $"Tài xế '{driver.FullName}' đã xuất phát chuyến {trip.TripCode} từ Kho.");
     }
 
     public async Task<ServiceResult<StartDriverTripResponse>> StartDriverToPinnedLocationAsync(
@@ -401,15 +661,12 @@ public class FleetDemoBoardService(
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        // Hút điểm ghim về đúng mặt đường gần nhất (OSRM Nearest Service) để lấy tên đường thật & không bị ghim giữa nhà/sông
-        var snappedDest = await routingService.SnapToNearestRoadAsync(request.DestLat, request.DestLng, cancellationToken);
-        var destLat = snappedDest.OffsetMeters <= 300 ? snappedDest.SnappedLat : request.DestLat;
-        var destLng = snappedDest.OffsetMeters <= 300 ? snappedDest.SnappedLng : request.DestLng;
+        // Không chặn thêm 1 lượt gọi OSRM Nearest để phản hồi nhanh < 1 giây (Routing API tự hút điểm lên mặt đường)
+        var destLat = Math.Round(request.DestLat, 6);
+        var destLng = Math.Round(request.DestLng, 6);
 
         var destLabel = string.IsNullOrWhiteSpace(request.DestLabel)
-            ? (!string.IsNullOrWhiteSpace(snappedDest.RoadName) && snappedDest.RoadName != "Vị trí hiện tại"
-                ? $"{snappedDest.RoadName}, {nearestDistrict.Name} ({destLat:F4}, {destLng:F4})"
-                : $"Điểm giao ghim trên Map ({destLat:F4}, {destLng:F4})")
+            ? $"Điểm giao tại {nearestDistrict.Name} ({destLat:F4}, {destLng:F4})"
             : request.DestLabel.Trim();
 
         request.DestLat = destLat;
@@ -747,20 +1004,21 @@ public class FleetDemoBoardService(
             zone = new CongestionZone
             {
                 Code = DynamicJamZoneCode,
-                Name = "Điểm kẹt xe phía trước (Demo)",
+                Name = "Khu vực ùn tắc giao thông",
                 Latitude = targetPoint.Lat,
                 Longitude = targetPoint.Lng,
                 RadiusMeters = 650,
                 Severity = CongestionSeverity.Heavy,
                 CongestionSpeedKmh = 7.5,
                 IsActive = true,
-                Description = "Vùng nghẽn động tạo trực tiếp trên tuyến xe đang chạy.",
+                Description = "Khu vực mật độ giao thông cao trên tuyến vận chuyển.",
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
             db.CongestionZones.Add(zone);
         }
         else
         {
+            zone.Name = "Khu vực ùn tắc giao thông";
             zone.Latitude = targetPoint.Lat;
             zone.Longitude = targetPoint.Lng;
             zone.RadiusMeters = 650;
@@ -774,7 +1032,7 @@ public class FleetDemoBoardService(
 
         var onState = await simulationService.GetStateAsync(cancellationToken);
         await hubContext.Clients.All.SendAsync(TrackingHub.ReceiveSimulationChangedEvent, onState, cancellationToken);
-        return ServiceResult<SimulationStateResponse>.Ok(onState, "Đã bật điểm kẹt xe Đỏ ngay phía trước tuyến đang chạy!");
+        return ServiceResult<SimulationStateResponse>.Ok(onState, "Đã cập nhật cảnh báo ùn tắc giao thông phía trước tuyến!");
     }
 
     public async Task<ServiceResult<string>> ResetDriverTripToDepotAsync(

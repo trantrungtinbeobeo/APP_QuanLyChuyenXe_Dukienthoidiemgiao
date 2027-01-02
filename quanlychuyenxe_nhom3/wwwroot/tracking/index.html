@@ -14,7 +14,7 @@
     rel="stylesheet"
     href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css"
   />
-  <link rel="stylesheet" href="/tracking/tracking.css?v=20270102b" />
+  <link rel="stylesheet" href="/tracking/tracking.css?v=20270102c" />
 </head>
 <body>
   <!-- ================= LOGIN OVERLAY (CHỈ DÀNH CHO TÀI KHOẢN QUẢN LÝ KHO TRÊN WEB) ================= -->
@@ -116,6 +116,9 @@
           </div>
 
           <div class="eta-cta-right">
+            <button id="btnPreviewRoute" class="btn btn-ghost btn-sm hidden" type="button" title="Tải tuyến đường và ước tính thời gian dự kiến trước khi xuất phát">
+              🗺️ Ước tính tuyến
+            </button>
             <button id="btnStartDelivery" class="btn btn-start hidden" type="button">
               ▶ Bắt đầu giao hàng
             </button>
@@ -142,50 +145,82 @@
         </div>
       </div>
 
-      <!-- BẢN ĐỒ LEAFLET (Esri World Street Map đẹp & miễn phí + tùy chọn OSM) -->
+      <!-- BẢN ĐỒ ĐIỀU PHỐI TRỰC TIẾP (Hỗ trợ TomTom Traffic API + OSM Vector + Esri) -->
       <div class="map-card">
         <div id="map" class="map-canvas"></div>
+
+        <!-- Chỉ báo tải tuyến đường & lưu lượng -->
+        <div id="mapLoadingBadge" class="map-loading-badge hidden">
+          <span class="loading-spinner"></span>
+          <span id="mapLoadingText">Đang tải tuyến đường &amp; ước tính thời gian...</span>
+        </div>
 
         <!-- Khung điều khiển nổi phía trên bên phải (xếp dọc nên không bao giờ đè nhau ở mọi cỡ màn hình) -->
         <div class="map-top-controls">
           <div class="map-toolbar">
-            <button id="btnShowAllRoutes" class="btn btn-map active-toggle" type="button" title="Quản lý kho xem đồng thời tuyến đường của tất cả 3–4 xe tải đang chạy">
+            <button id="btnShowAllRoutes" class="btn btn-map active-toggle" type="button" title="Xem đồng thời tuyến đường của tất cả các xe tải đang vận chuyển">
               👁️ Tuyến tất cả xe: BẬT
             </button>
-            <button id="btnTogglePoiLayer" class="btn btn-map" type="button" title="Hiện đầy đủ Bệnh viện, Trường học, Siêu thị, Chợ & Quán cà phê thực tế tại khu vực đang xem (Toàn Việt Nam)">
+            <button id="btnTogglePoiLayer" class="btn btn-map" type="button" title="Hiện Bệnh viện, Trường học, Siêu thị, Chợ &amp; Quán cà phê tại khu vực đang xem">
               🏥 Địa điểm VN: Tắt
             </button>
-            <button id="btnPinDestination" class="btn btn-brand btn-sm" type="button" title="Click 1 điểm bất kỳ trên bản đồ để ghim đích & vẽ tuyến đường ngắn nhất (nhấn ESC để hủy, sau đó bấm Chạy thử khi cần)">
+            <button id="btnPinDestination" class="btn btn-brand btn-sm" type="button" title="Chọn 1 điểm bất kỳ trên bản đồ để ước tính tuyến đường &amp; thời gian giao (nhấn ESC để hủy)">
               🎯 Ghim điểm đến
+            </button>
+            <button id="btnRefreshTrafficMap" class="btn btn-map" type="button" title="Làm mới tức thì lớp kẹt xe thật &amp; tình trạng đông đúc trên tuyến hiện tại (không làm dừng xe)">
+              ↻ Làm mới Map
             </button>
             <button id="btnFitAll" class="btn btn-map" type="button">⌖ Căn giữa</button>
             <button id="btnFocusMine" class="btn btn-map" type="button">🚚 Xe đang chọn</button>
-            <button id="btnToggleMapStyle" class="btn btn-map" type="button" title="Đổi giao diện bản đồ: OSM Hiện đại / OSM Chi tiết VN (Full POI) / Tối giản / Sắc nét / Ban đêm / Esri">🎨 OSM Hiện đại</button>
+
+            <!-- Dropdown chọn loại bản đồ OSM & Lớp lưu lượng giao thông thật từ TomTom -->
+            <div class="map-style-picker">
+              <button id="btnToggleMapStyle" class="btn btn-map" type="button" aria-expanded="false">
+                🎨 OSM Hiện đại ▾
+              </button>
+              <div id="mapStyleDropdown" class="map-style-dropdown hidden">
+                <div class="map-style-group-title">Dữ liệu Giao thông thực tế (TomTom)</div>
+                <label class="map-style-toggle-row" title="Phủ trực tiếp các vệt Xanh / Vàng / Đỏ kẹt xe thật từ TomTom Traffic lên nền bản đồ OSM">
+                  <input id="chkTomTomTrafficOverlay" type="checkbox" />
+                  <span>🚦 Lưu lượng kẹt xe thật</span>
+                  <span id="tomtomKeyBadge" class="map-key-badge">Chưa dán Key</span>
+                </label>
+
+                <div class="map-style-divider"></div>
+                <div class="map-style-group-title">Bản đồ OpenStreetMap &amp; Esri</div>
+                <button class="map-style-option" data-map-style="osm_liberty" type="button"><span>🎨 OSM Hiện đại (Vector)</span></button>
+                <button class="map-style-option" data-map-style="osm_full_poi" type="button"><span>🇻🇳 OSM Chi tiết VN (Full địa điểm)</span></button>
+                <button class="map-style-option" data-map-style="osm_positron" type="button"><span>✨ OSM Tối giản</span></button>
+                <button class="map-style-option" data-map-style="osm_bright" type="button"><span>☀️ OSM Sắc nét</span></button>
+                <button class="map-style-option" data-map-style="osm_dark" type="button"><span>🌙 OSM Ban đêm</span></button>
+                <button class="map-style-option" data-map-style="esri" type="button"><span>🗺️ Esri Đường phố</span></button>
+              </div>
+            </div>
           </div>
 
-          <!-- THANH ĐIỀU KHIỂN TỐC ĐỘ DEMO NỔI NGAY PHÍA TRÊN TRONG BẢN ĐỒ -->
+          <!-- THANH ĐIỀU KHIỂN HÀNH TRÌNH NỔI NGAY PHÍA TRÊN TRONG BẢN ĐỒ -->
           <div id="demoBar" class="map-demo-overlay hidden">
             <div class="demo-bar-left">
-              <span class="demo-label">🎮</span>
-              <div class="speed-pills" title="Chọn tốc độ mô phỏng: 1x (thời gian thực mặc định), 10x hoặc 20x">
+              <span class="demo-label">⏱️</span>
+              <div class="speed-pills" title="Chọn tốc độ quan sát hành trình: 1x (thời gian thực), 10x hoặc 20x">
                 <button class="speed-pill active" data-multiplier="1" type="button">1x</button>
                 <button class="speed-pill" data-multiplier="10" type="button">10x</button>
                 <button class="speed-pill" data-multiplier="20" type="button">20x</button>
               </div>
-              <button id="btnMockToggle" class="btn btn-brand btn-sm" type="button">▶ Chạy thử</button>
+              <button id="btnMockToggle" class="btn btn-brand btn-sm" type="button">▶ Xuất phát</button>
             </div>
 
             <div class="demo-bar-right">
-              <button id="btnTrafficCarsToggle" class="btn btn-ghost btn-sm active-toggle" type="button" title="Bật/tắt xe con lưu thông & gây ùn tắc trên tuyến đường giả lập">
-                🚗 Xe lưu thông: BẬT
+              <button id="btnTrafficCarsToggle" class="btn btn-ghost btn-sm active-toggle" type="button" title="Bật/tắt hiển thị mật độ phương tiện lưu thông trên tuyến">
+                🚗 Mật độ xe: BẬT
               </button>
               <button id="btnJamAhead" class="btn btn-warn-outline btn-sm" type="button">
-                🔥 Kẹt xe phía trước
+                🚦 Ùn tắc phía trước
               </button>
               <button id="btnPeakToggle" class="btn btn-ghost btn-sm" type="button">
-                🚦 Giờ cao điểm: Tắt
+                🕒 Giờ cao điểm: Tắt
               </button>
-              <button id="btnResetTrip" class="btn btn-ghost btn-sm" type="button" title="Đưa xe này về Kho & xóa sạch cache tuyến / điểm ghim trước đó">
+              <button id="btnResetTrip" class="btn btn-ghost btn-sm" type="button" title="Đưa xe này về Kho &amp; xóa sạch lộ trình trước đó">
                 ↺ Về Kho
               </button>
             </div>
@@ -238,9 +273,9 @@
           <div class="empty-box">Chưa có đơn hàng nào cho tài khoản này.</div>
         </div>
 
-        <!-- Khối nhỏ giả lập Kho quét ML Kit đẩy đơn mới trực tiếp vào tài khoản tài xế đang chọn -->
+        <!-- Khối tạo nhanh đơn giao gắn trực tiếp vào tài khoản tài xế đang chọn -->
         <div class="mlkit-push-box">
-          <div class="mlkit-box-title">📷 Mô phỏng Kho quét ML Kit → đẩy đơn vào tài xế này</div>
+          <div class="mlkit-box-title">📦 Tạo nhanh đơn giao nguyên liệu cho tài xế này</div>
           <div class="mlkit-form-row">
             <select id="branchPushSelect" class="form-select">
               <option value="Q9">Chi nhánh Quận 9</option>
@@ -248,7 +283,7 @@
               <option value="Q12">Chi nhánh Quận 12</option>
             </select>
             <button id="btnPushOrder" class="btn btn-brand btn-sm" type="button">
-              + Đẩy đơn vào DB
+              + Thêm đơn giao
             </button>
           </div>
           <input
@@ -302,20 +337,20 @@
       </div>
     </div>
 
-    <!-- Khối mô phỏng Quét OCR từ điện thoại đẩy thẳng vào lịch biểu ngày hôm nay -->
+    <!-- Khối quét / nhập nhanh nhãn đơn hàng vào lịch biểu ngày hôm nay -->
     <div class="panel-card ocr-test-card">
       <div class="panel-header">
-        <h2>📷 Giả lập Quét OCR / QR từ điện thoại Quản lý kho → tự lưu PostgreSQL theo đúng ngày giờ thực</h2>
-        <span class="mini-tag tag-teal">POST /api/warehouse/ocr-scan-push</span>
+        <h2>📷 Quét / Nhập nhanh nhãn đơn hàng vào lịch biểu hôm nay</h2>
+        <span class="mini-tag tag-teal">Đồng bộ trực tiếp</span>
       </div>
       <div class="ocr-row">
         <input
           id="ocrRawTextInput"
           class="form-input ocr-input"
           type="text"
-          placeholder="Nhập thử văn bản nhãn giấy OCR (VD: Tài xế Hùng - Quận 9 - 30kg hạt Arabica, 10 thùng sữa tươi)"
+          placeholder="Nhập hoặc dán nội dung nhãn hàng (VD: Tài xế Hùng - Quận 9 - 30kg hạt Arabica, 10 thùng sữa tươi)"
         />
-        <button id="btnSubmitOcrTest" class="btn btn-brand" type="button">📷 Xác nhận quét OCR</button>
+        <button id="btnSubmitOcrTest" class="btn btn-brand" type="button">📷 Xác nhận đơn</button>
       </div>
       <div id="ocrResultBanner" class="ocr-result hidden"></div>
     </div>
@@ -543,7 +578,7 @@
   ></script>
   <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
   <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.20/leaflet-maplibre-gl.js"></script>
-  <script src="/tracking/tracking.js?v=20270102b"></script>
-  <script src="/tracking/warehouse-portal.js?v=20270102b"></script>
+  <script src="/tracking/tracking.js?v=20270102g"></script>
+  <script src="/tracking/warehouse-portal.js?v=20270102g"></script>
 </body>
 </html>

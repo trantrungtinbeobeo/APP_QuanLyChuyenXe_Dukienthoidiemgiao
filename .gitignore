@@ -12,4 +12,5 @@ artifacts/
 .env
 *.env
 appsettings.Development.json
+appsettings.Local.json
 secrets.json

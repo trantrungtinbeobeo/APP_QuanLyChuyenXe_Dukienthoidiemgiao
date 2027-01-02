@@ -28,7 +28,12 @@ public class OsrmRoutingService(
     ILogger<OsrmRoutingService> logger) : IRoutingService
 {
     private const double EarthRadiusMeters = 6_371_000.0;
-    private const double DefaultUrbanSpeedKmh = 28.0;
+    private const double DefaultUrbanSpeedKmh = 21.0; // Tốc độ trung bình thực tế xe tải giao hàng nội đô VN (gồm đèn đỏ & giao lộ)
+    private const double UrbanMajorRoadTruckKmh = 25.0;
+    private const double UrbanMinorRoadTruckKmh = 17.5;
+    private const double HighwayTruckKmh = 42.0;
+    private const double TurnIntersectionPenaltySeconds = 16.0;
+    private const double UrbanSignalOverheadSecondsPerKm = 10.0;
     private const double RoadDetourFactor = 1.25;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -115,9 +120,22 @@ public class OsrmRoutingService(
             }
         }
 
-        // Cache Miss hoặc lệch tuyến > 50m (forceReroute): Xây danh sách điểm dừng theo StopSequence và gọi OSRM 1 lần
+        // Cache Miss hoặc lệch tuyến > 50m (forceReroute): Xây danh sách điểm dừng theo StopSequence
+        // Nếu vừa chạy Giai đoạn 1 (Xem trước lộ trình) với đúng tọa độ này -> tái sử dụng ngay từ RAM (0ms, tiết kiệm 50% quota API!)
         var waypoints = BuildTripWaypoints(trip);
-        var freshRoute = await FetchFromOsrmOrFallbackAsync(waypoints, trip, cancellationToken);
+        var wpCacheKey = BuildWaypointsCacheKey(waypoints);
+        CachedBaseRoute freshRoute;
+        if (!forceReroute &&
+            memoryCache.TryGet<CachedBaseRoute>(wpCacheKey, out var previewCached) &&
+            previewCached is not null)
+        {
+            freshRoute = previewCached;
+        }
+        else
+        {
+            freshRoute = await FetchFromOsrmOrFallbackAsync(waypoints, trip, cancellationToken);
+            memoryCache.Set(wpCacheKey, freshRoute);
+        }
 
         // Lưu bền vững vào Lớp 2 (PostgreSQL)
         trip.CachedPolylineJson = JsonSerializer.Serialize(freshRoute.Polyline, JsonOptions);
@@ -346,6 +364,17 @@ public class OsrmRoutingService(
         Trip? tripHint,
         CancellationToken cancellationToken)
     {
+        // Tầng 1: Ưu tiên TomTom Live Traffic Routing (chế độ xe tải travelMode=truck + traffic=true tại VN) khi đã cấu hình TomTomApiKey
+        if (!string.IsNullOrWhiteSpace(options.Value.TomTomApiKey))
+        {
+            var tomtomRoute = await TryFetchFromTomTomAsync(waypoints, cancellationToken);
+            if (tomtomRoute is not null)
+            {
+                return tomtomRoute;
+            }
+        }
+
+        // Tầng 2: Dự phòng tự động bằng OSRM + hiệu chỉnh tốc độ xe tải đô thị Việt Nam
         try
         {
             var coordString = string.Join(";", waypoints.Select(w =>
@@ -379,7 +408,8 @@ public class OsrmRoutingService(
                     if (polyline.Count >= 2)
                     {
                         var distanceMeters = Math.Max(1.0, bestRoute.Distance);
-                        var durationSeconds = Math.Max(60, (int)Math.Ceiling(bestRoute.Duration));
+                        // Hiệu chỉnh thời gian theo tốc độ xe tải đô thị Việt Nam (OSRM mặc định tính 55-65 km/h kiểu châu Âu nên quá ngắn!)
+                        var durationSeconds = ComputeCalibratedVietnamTruckDurationSeconds(bestRoute, distanceMeters);
 
                         return new CachedBaseRoute(
                             Polyline: polyline,
@@ -399,6 +429,139 @@ public class OsrmRoutingService(
         }
 
         return BuildFallbackRoute(waypoints, tripHint);
+    }
+
+    /// <summary>
+    /// Gọi TomTom Routing API (traffic=true) để lấy tuyến đường ngắn/tối ưu & thời gian thực tế theo lưu lượng giao thông Việt Nam.
+    /// Dùng travelMode=car (phù hợp xe tải nhẹ/van 0.75T–1.5T nội đô để KHÔNG bị ép đi vòng né khu dân cư như xe container)
+    /// kết hợp routeType=shortest cho cự ly nội đô (<= 12 km) và cộng biên độ tốc độ xe tải nhẹ (+10%).
+    /// </summary>
+    private async Task<CachedBaseRoute?> TryFetchFromTomTomAsync(
+        IReadOnlyList<GeoCoordinate> waypoints,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var opts = options.Value;
+            var apiKey = opts.TomTomApiKey.Trim();
+            if (string.IsNullOrWhiteSpace(apiKey)) return null;
+
+            var locations = string.Join(":", waypoints.Select(w =>
+                string.Create(CultureInfo.InvariantCulture, $"{w.Lat:F6},{w.Lng:F6}")));
+
+            // Tính khoảng cách chim bay ước lượng để chọn routeType=shortest (nội đô ngắn) hay fastest (đường xa)
+            double straightMeters = 0;
+            for (int i = 0; i < waypoints.Count - 1; i++)
+            {
+                straightMeters += HaversineMeters(waypoints[i].Lat, waypoints[i].Lng, waypoints[i + 1].Lat, waypoints[i + 1].Lng);
+            }
+
+            var baseUrl = opts.TomTomBaseUrl.TrimEnd('/');
+            var trafficFlag = opts.EnableTomTomTraffic ? "true" : "false";
+            var routeType = straightMeters <= 12_000 ? "shortest" : "fastest";
+
+            var url = $"{baseUrl}/routing/1/calculateRoute/{locations}/json" +
+                      $"?traffic={trafficFlag}&travelMode=car&routeType={routeType}&sectionType=traffic" +
+                      $"&key={Uri.EscapeDataString(apiKey)}";
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(3, opts.TimeoutSeconds)));
+
+            using var response = await httpClient.GetAsync(url, timeoutCts.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                logger.LogWarning("TomTom Routing trả HTTP {StatusCode}. Chuyển sang nguồn định tuyến dự phòng.", response.StatusCode);
+                return null;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
+            var data = await JsonSerializer.DeserializeAsync<TomTomRouteApiResponse>(stream, JsonOptions, timeoutCts.Token);
+            var best = data?.Routes?.FirstOrDefault();
+            if (best?.Summary is null || best.Legs is null || best.Legs.Count == 0)
+            {
+                return null;
+            }
+
+            // Gắn mức độ đông đúc thực tế (RED/ORANGE) từng điểm từ mảng sections[sectionType=TRAFFIC] của TomTom
+            var rawPoints = new List<RoutePointDto>();
+            foreach (var leg in best.Legs)
+            {
+                if (leg.Points is null) continue;
+                foreach (var pt in leg.Points)
+                {
+                    rawPoints.Add(new RoutePointDto
+                    {
+                        Lat = Math.Round(pt.Latitude, 6),
+                        Lng = Math.Round(pt.Longitude, 6),
+                        IsMajorRoad = true
+                    });
+                }
+            }
+
+            if (best.Sections is { Count: > 0 } && rawPoints.Count > 0)
+            {
+                foreach (var sec in best.Sections)
+                {
+                    if (!string.Equals(sec.SectionType, "TRAFFIC", StringComparison.OrdinalIgnoreCase)) continue;
+                    var secLevel = sec.MagnitudeOfDelay >= 3 ||
+                                   string.Equals(sec.SimpleCategory, "ROAD_CLOSURE", StringComparison.OrdinalIgnoreCase)
+                        ? "RED"
+                        : (sec.MagnitudeOfDelay is 1 or 2 ||
+                           string.Equals(sec.SimpleCategory, "JAM", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(sec.SimpleCategory, "ROAD_WORK", StringComparison.OrdinalIgnoreCase))
+                            ? "ORANGE"
+                            : null;
+                    if (secLevel is null) continue;
+
+                    var startIdx = Math.Clamp(sec.StartPointIndex, 0, rawPoints.Count - 1);
+                    var endIdx = Math.Clamp(sec.EndPointIndex, startIdx, rawPoints.Count - 1);
+                    for (int idx = startIdx; idx <= endIdx; idx++)
+                    {
+                        // Luôn ưu tiên mức nặng hơn (RED > ORANGE)
+                        if (rawPoints[idx].LiveTrafficLevel != "RED")
+                        {
+                            rawPoints[idx].LiveTrafficLevel = secLevel;
+                        }
+                    }
+                }
+            }
+
+            var polyline = new List<RoutePointDto>(rawPoints.Count);
+            foreach (var pt in rawPoints)
+            {
+                if (polyline.Count > 0 &&
+                    Math.Abs(polyline[^1].Lat - pt.Lat) < 1e-6 &&
+                    Math.Abs(polyline[^1].Lng - pt.Lng) < 1e-6)
+                {
+                    if (pt.LiveTrafficLevel == "RED" ||
+                        (pt.LiveTrafficLevel == "ORANGE" && polyline[^1].LiveTrafficLevel is null))
+                    {
+                        polyline[^1].LiveTrafficLevel = pt.LiveTrafficLevel;
+                    }
+                    continue;
+                }
+                polyline.Add(pt);
+            }
+
+            if (polyline.Count < 2) return null;
+
+            var distanceMeters = Math.Max(1.0, best.Summary.LengthInMeters);
+            // Lấy trực tiếp thời gian thực tế có lưu lượng kẹt xe tại VN từ TomTom, cộng nhẹ 10% cho xe tải giao hàng chở nguyên liệu
+            var durationSeconds = Math.Max(60, (int)Math.Ceiling(best.Summary.TravelTimeInSeconds * 1.10));
+
+            return new CachedBaseRoute(
+                Polyline: polyline,
+                TotalDistanceMeters: Math.Round(distanceMeters, 1),
+                BaseDurationSeconds: durationSeconds,
+                Provider: "TomTom Traffic",
+                CachedAtUtc: DateTimeOffset.UtcNow,
+                LiveTrafficDelaySeconds: Math.Max(0, best.Summary.TrafficDelayInSeconds));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            logger.LogWarning(ex, "Không gọi được TomTom Routing API; tự chuyển sang nguồn định tuyến dự phòng.");
+            return null;
+        }
     }
 
     private static CachedBaseRoute BuildFallbackRoute(IReadOnlyList<GeoCoordinate> waypoints, Trip? tripHint)
@@ -536,6 +699,10 @@ public class OsrmRoutingService(
                 ? avgBaseSpeedMps * peakSpeedMultiplier
                 : avgBaseSpeedMps;
 
+            var liveSegLevel = p1.LiveTrafficLevel == "RED" || p2.LiveTrafficLevel == "RED"
+                ? "RED"
+                : (p1.LiveTrafficLevel == "ORANGE" || p2.LiveTrafficLevel == "ORANGE" ? "ORANGE" : null);
+
             if (matchedZone is not null)
             {
                 zoneName = matchedZone.Name;
@@ -545,6 +712,11 @@ public class OsrmRoutingService(
                 var zoneSpeedKmh = Math.Max(5.0, matchedZone.CongestionSpeedKmh);
                 var zoneSpeedMps = (zoneSpeedKmh * 1000.0) / 3600.0;
                 segSpeedMps = Math.Min(segSpeedMps, zoneSpeedMps);
+            }
+            else if (liveSegLevel is not null)
+            {
+                level = liveSegLevel;
+                zoneName = liveSegLevel == "RED" ? "Ùn tắc thực tế" : "Đông xe thực tế";
             }
             else if (isPeakHour && segIsMajor)
             {
@@ -592,7 +764,7 @@ public class OsrmRoutingService(
 
         var rawTotalEffectiveSeconds = (int)Math.Ceiling(rawSegments.Sum(s => s.Secs));
         var effectiveDurationSeconds = Math.Max(baseRoute.BaseDurationSeconds, rawTotalEffectiveSeconds);
-        var delaySeconds = Math.Max(0, effectiveDurationSeconds - baseRoute.BaseDurationSeconds);
+        var delaySeconds = Math.Max(baseRoute.LiveTrafficDelaySeconds, Math.Max(0, effectiveDurationSeconds - baseRoute.BaseDurationSeconds));
 
         return new ComputedRouteResult
         {
@@ -681,7 +853,8 @@ public class OsrmRoutingService(
         double TotalDistanceMeters,
         int BaseDurationSeconds,
         string Provider,
-        DateTimeOffset CachedAtUtc);
+        DateTimeOffset CachedAtUtc,
+        int LiveTrafficDelaySeconds = 0);
 
     private sealed class OsrmRouteApiResponse
     {
@@ -757,6 +930,80 @@ public class OsrmRoutingService(
         }
 
         return result;
+    }
+
+    private static int ComputeCalibratedVietnamTruckDurationSeconds(OsrmRouteItem route, double totalDistanceMeters)
+    {
+        double calibratedSeconds = 0.0;
+        double urbanDistanceMeters = 0.0;
+        int turnCount = 0;
+
+        if (route.Legs is { Count: > 0 })
+        {
+            foreach (var leg in route.Legs)
+            {
+                if (leg.Steps is null) continue;
+                for (int i = 0; i < leg.Steps.Count; i++)
+                {
+                    var step = leg.Steps[i];
+                    if (step.Distance < 1.0) continue;
+
+                    var roadName = !string.IsNullOrWhiteSpace(step.Name)
+                        ? step.Name.Trim()
+                        : (!string.IsNullOrWhiteSpace(step.Ref) ? step.Ref.Trim() : null);
+
+                    var impliedOsrmKmh = step.Duration > 0.1
+                        ? (step.Distance / step.Duration) * 3.6
+                        : 30.0;
+
+                    var isHighwayStretch =
+                        !string.IsNullOrWhiteSpace(step.Ref) &&
+                        step.Distance >= 1500.0 &&
+                        impliedOsrmKmh >= 50.0;
+
+                    var isMajor = ClassifyStepAsMajorRoad(step, roadName);
+
+                    double targetKmh;
+                    if (isHighwayStretch)
+                    {
+                        targetKmh = HighwayTruckKmh;
+                    }
+                    else if (isMajor)
+                    {
+                        targetKmh = UrbanMajorRoadTruckKmh;
+                        urbanDistanceMeters += step.Distance;
+                    }
+                    else
+                    {
+                        targetKmh = UrbanMinorRoadTruckKmh;
+                        urbanDistanceMeters += step.Distance;
+                    }
+
+                    calibratedSeconds += step.Distance / ((targetKmh * 1000.0) / 3600.0);
+
+                    // Cộng trễ giao lộ/rẽ (chờ đèn đỏ, nhường xe máy, đánh lái xe tải) cho các thao tác chuyển hướng thực tế
+                    if (i > 0 && i < leg.Steps.Count - 1 && step.Distance >= 30.0)
+                    {
+                        turnCount++;
+                    }
+                }
+            }
+        }
+
+        if (calibratedSeconds < 1.0)
+        {
+            // Dự phòng nếu OSRM không trả steps chi tiết
+            calibratedSeconds = totalDistanceMeters / ((DefaultUrbanSpeedKmh * 1000.0) / 3600.0);
+            urbanDistanceMeters = totalDistanceMeters;
+        }
+
+        // Cộng độ trễ thực tế tại nút giao + mật độ đèn giao thông đô thị VN
+        calibratedSeconds += turnCount * TurnIntersectionPenaltySeconds;
+        calibratedSeconds += (urbanDistanceMeters / 1000.0) * UrbanSignalOverheadSecondsPerKm;
+
+        // Không bao giờ ngắn hơn thời gian OSRM gốc (luôn bám sát tối thiểu thực tế giao thông)
+        var finalSeconds = Math.Max(route.Duration, calibratedSeconds);
+        return Math.Max(60, (int)Math.Ceiling(finalSeconds));
     }
 
     private static bool ClassifyStepAsMajorRoad(OsrmRouteStep step, string? roadName)
@@ -858,5 +1105,68 @@ public class OsrmRoutingService(
 
         [JsonPropertyName("location")]
         public List<double>? Location { get; set; }
+    }
+
+    private sealed class TomTomRouteApiResponse
+    {
+        [JsonPropertyName("routes")]
+        public List<TomTomRouteItem>? Routes { get; set; }
+    }
+
+    private sealed class TomTomRouteItem
+    {
+        [JsonPropertyName("summary")]
+        public TomTomRouteSummary? Summary { get; set; }
+
+        [JsonPropertyName("legs")]
+        public List<TomTomRouteLeg>? Legs { get; set; }
+
+        [JsonPropertyName("sections")]
+        public List<TomTomRouteSection>? Sections { get; set; }
+    }
+
+    private sealed class TomTomRouteSection
+    {
+        [JsonPropertyName("sectionType")]
+        public string? SectionType { get; set; }
+
+        [JsonPropertyName("startPointIndex")]
+        public int StartPointIndex { get; set; }
+
+        [JsonPropertyName("endPointIndex")]
+        public int EndPointIndex { get; set; }
+
+        [JsonPropertyName("magnitudeOfDelay")]
+        public int MagnitudeOfDelay { get; set; }
+
+        [JsonPropertyName("simpleCategory")]
+        public string? SimpleCategory { get; set; }
+    }
+
+    private sealed class TomTomRouteSummary
+    {
+        [JsonPropertyName("lengthInMeters")]
+        public double LengthInMeters { get; set; }
+
+        [JsonPropertyName("travelTimeInSeconds")]
+        public int TravelTimeInSeconds { get; set; }
+
+        [JsonPropertyName("trafficDelayInSeconds")]
+        public int TrafficDelayInSeconds { get; set; }
+    }
+
+    private sealed class TomTomRouteLeg
+    {
+        [JsonPropertyName("points")]
+        public List<TomTomRoutePoint>? Points { get; set; }
+    }
+
+    private sealed class TomTomRoutePoint
+    {
+        [JsonPropertyName("latitude")]
+        public double Latitude { get; set; }
+
+        [JsonPropertyName("longitude")]
+        public double Longitude { get; set; }
     }
 }

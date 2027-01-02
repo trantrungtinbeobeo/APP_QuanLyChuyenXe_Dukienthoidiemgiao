@@ -143,9 +143,10 @@ public class LiveEtaService(
             : 1.0;
 
         // 5. Làm mượt vận tốc bằng công thức EMA: v_smooth = 0.7 * v_truoc + 0.3 * v_hien_tai (chặn dưới 5 km/h)
+        // Tốc độ cơ sở lấy từ tuyến đã hiệu chỉnh chuẩn xe tải đô thị Việt Nam (13 - 42 km/h)
         var baseSpeedKmh = currentRoute.BaseDurationSeconds > 0
-            ? Math.Clamp((currentRoute.TotalDistanceMeters / currentRoute.BaseDurationSeconds) * 3.6, 15.0, 45.0)
-            : 26.0;
+            ? Math.Clamp((currentRoute.TotalDistanceMeters / currentRoute.BaseDurationSeconds) * 3.6, 13.0, 42.0)
+            : 21.0;
 
         var rawSpeedKmh = Math.Clamp(request.CurrentSpeed, 0.0, MaxReasonableSpeedKmh);
         var previousSpeedKmh = trip.SmoothedSpeedKmh ?? baseSpeedKmh;
@@ -336,8 +337,8 @@ public class LiveEtaService(
         if (route is not null && route.Polyline.Count >= 2)
         {
             var baseSpeed = route.BaseDurationSeconds > 0
-                ? Math.Clamp((route.TotalDistanceMeters / route.BaseDurationSeconds) * 3.6, 15.0, 45.0)
-                : 26.0;
+                ? Math.Clamp((route.TotalDistanceMeters / route.BaseDurationSeconds) * 3.6, 13.0, 42.0)
+                : 21.0;
             var proj = ComputeRemainingAlongPolyline(lat, lng, route.Polyline, smoothedSpeed, baseSpeed, isPeakHour, peakMult, activeZones);
             remainingMeters = proj.RemainingDistanceMeters;
             distFromRoute = proj.DistanceFromRouteMeters;
@@ -557,9 +558,9 @@ public class LiveEtaService(
         CongestionSeverity? worstSeverity = null;
 
         // Ngưỡng chân trời (1.5 km gần nhất): dùng 100% tốc độ EMA hiện tại;
-        // Đoạn xa > 1.5 km: hòa trộn 40% EMA + 60% tốc độ cơ bản (vì dừng đèn đỏ ở hiện tại không làm cả 10km phía sau dừng theo)
+        // Đoạn xa > 1.5 km: hòa trộn 35% EMA + 65% tốc độ cơ bản xe tải đô thị VN
         const double nearHorizonMeters = 1500.0;
-        var farBlendedSpeedKmh = Math.Max(MinSpeedFloorKmh, (0.4 * smoothedSpeedKmh) + (0.6 * baseSpeedKmh));
+        var farBlendedSpeedKmh = Math.Max(MinSpeedFloorKmh, (0.35 * smoothedSpeedKmh) + (0.65 * baseSpeedKmh));
 
         var peakExpectedSpeedKmh = isPeakHour
             ? Math.Max(MinSpeedFloorKmh, baseSpeedKmh * peakSpeedMultiplier)

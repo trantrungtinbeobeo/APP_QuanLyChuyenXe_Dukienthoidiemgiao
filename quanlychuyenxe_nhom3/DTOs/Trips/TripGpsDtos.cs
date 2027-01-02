@@ -65,6 +65,11 @@ public class RoutePointDto
     public double Lng { get; set; }
     public string? RoadName { get; set; }
     public bool IsMajorRoad { get; set; }
+
+    /// <summary>
+    /// Mức độ đông đúc thực tế từ TomTom Traffic Routing: RED (kẹt nặng) | ORANGE (đông xe) | null (thông thoáng).
+    /// </summary>
+    public string? LiveTrafficLevel { get; set; }
 }
 
 public class TripRoutePlanResponseDto

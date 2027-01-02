@@ -102,6 +102,36 @@ public class MapTilesProxyController(
     }
 
     /// <summary>
+    /// Proxy + RAM Cache 24h cho OpenStreetMap Chi tiết Việt Nam (tránh lỗi bị OSM chặn HTTP 403 trên ứng dụng di động Flutter).
+    /// </summary>
+    [HttpGet("osm/standard/{z:int}/{x:int}/{y:int}.png")]
+    public Task<IActionResult> GetOsmStandardTile(int z, int x, int y, CancellationToken cancellationToken)
+    {
+        var cz = Math.Clamp(z, 0, 19);
+        return ProxyExternalRasterTileAsync(
+            cacheKey: $"osm:std:{cz}:{x}:{y}",
+            fullUrl: $"https://tile.openstreetmap.org/{cz}/{x}/{y}.png",
+            browserCacheSeconds: 86_400,
+            serverCacheTtl: TimeSpan.FromHours(24),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Proxy + RAM Cache 24h cho Esri World Street Map (nền dự phòng tốc độ cao cho Web & Mobile).
+    /// </summary>
+    [HttpGet("esri/street/{z:int}/{x:int}/{y:int}.png")]
+    public Task<IActionResult> GetEsriStreetTile(int z, int x, int y, CancellationToken cancellationToken)
+    {
+        var cz = Math.Clamp(z, 0, 19);
+        return ProxyExternalRasterTileAsync(
+            cacheKey: $"esri:street:{cz}:{x}:{y}",
+            fullUrl: $"https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{cz}/{y}/{x}",
+            browserCacheSeconds: 86_400,
+            serverCacheTtl: TimeSpan.FromHours(24),
+            cancellationToken);
+    }
+
+    /// <summary>
     /// Tìm kiếm địa chỉ / địa danh toàn Việt Nam (ưu tiên TomTom Fuzzy Search khi có key, tự dự phòng bằng Nominatim).
     /// </summary>
     [HttpGet("search")]
@@ -244,6 +274,44 @@ public class MapTilesProxyController(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Không tải được tile TomTom.");
+            return StatusCode(StatusCodes.Status502BadGateway);
+        }
+    }
+
+    private async Task<IActionResult> ProxyExternalRasterTileAsync(
+        string cacheKey,
+        string fullUrl,
+        int browserCacheSeconds,
+        TimeSpan serverCacheTtl,
+        CancellationToken cancellationToken)
+    {
+        if (tileCache.TryGet(cacheKey, out var cached) && cached is not null)
+        {
+            Response.Headers.CacheControl = $"public, max-age={browserCacheSeconds}";
+            return File(cached.Bytes, cached.ContentType);
+        }
+
+        try
+        {
+            var client = httpClientFactory.CreateClient("TomTomProxy");
+            using var req = new HttpRequestMessage(HttpMethod.Get, fullUrl);
+            req.Headers.TryAddWithoutValidation("Referer", "https://cafefleet.local/");
+            using var response = await client.SendAsync(req, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return StatusCode((int)response.StatusCode);
+            }
+
+            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+            var contentType = response.Content.Headers.ContentType?.ToString() ?? "image/png";
+            tileCache.Set(cacheKey, bytes, contentType, serverCacheTtl);
+
+            Response.Headers.CacheControl = $"public, max-age={browserCacheSeconds}";
+            return File(bytes, contentType);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Không tải được tile bản đồ từ {Url}.", fullUrl);
             return StatusCode(StatusCodes.Status502BadGateway);
         }
     }

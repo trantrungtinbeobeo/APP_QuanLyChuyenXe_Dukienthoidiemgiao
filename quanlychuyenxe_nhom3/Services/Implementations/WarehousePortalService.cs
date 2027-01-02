@@ -9,6 +9,7 @@ using quanlychuyenxe_nhom3.DTOs.Common;
 using quanlychuyenxe_nhom3.DTOs.Tracking;
 using quanlychuyenxe_nhom3.DTOs.Warehouse;
 using quanlychuyenxe_nhom3.Hubs;
+using quanlychuyenxe_nhom3.Models.Entities;
 using quanlychuyenxe_nhom3.Models.Enums;
 using quanlychuyenxe_nhom3.Services.Interfaces;
 
@@ -275,13 +276,27 @@ public class WarehousePortalService(
         CancellationToken cancellationToken = default)
     {
         var rawText = request.RawText?.Trim() ?? string.Empty;
+        if (rawText.Length < 3)
+        {
+            return ServiceResult<OcrScanPushResponse>.ValidationError(
+                "Nội dung quét quá ngắn hoặc trống. Vui lòng chụp rõ nhãn đơn hàng (ghi tên tài xế, quận giao và/hoặc nguyên liệu cà phê).");
+        }
+
         var normalized = RemoveDiacritics(rawText).ToLowerInvariant();
+
+        // 0. Chặn tuyệt đối các mã QR / mã vạch / văn bản chắc chắn KHÔNG phải nhãn đơn hàng
+        var blockedReason = DetectNonOrderScanReason(rawText, normalized);
+        if (blockedReason is not null)
+        {
+            return ServiceResult<OcrScanPushResponse>.ValidationError(blockedReason);
+        }
 
         // Hỗ trợ cả QR JSON ({"driver":"Hung","branch":"Q9","cargo":"..."}) lẫn chữ OCR nhãn giấy viết tay/in
         string? jsonDriver = null;
         string? jsonBranch = null;
         string? jsonCargo = null;
         decimal? jsonWeight = null;
+        var hasValidOrderJson = false;
 
         if (rawText.StartsWith('{') && rawText.EndsWith('}'))
         {
@@ -293,14 +308,17 @@ public class WarehousePortalService(
                 if (root.TryGetProperty("branch", out var bProp)) jsonBranch = bProp.GetString();
                 if (root.TryGetProperty("cargo", out var cProp)) jsonCargo = cProp.GetString();
                 if (root.TryGetProperty("weightKg", out var wProp) && wProp.TryGetDecimal(out var w)) jsonWeight = w;
+                hasValidOrderJson = !string.IsNullOrWhiteSpace(jsonBranch) ||
+                                    !string.IsNullOrWhiteSpace(jsonDriver) ||
+                                    !string.IsNullOrWhiteSpace(jsonCargo);
             }
             catch
             {
-                // Không phải JSON chuẩn -> tiếp tục parse như văn bản OCR bình thường
+                // Không phải JSON chuẩn -> tiếp tục kiểm tra như văn bản OCR bình thường
             }
         }
 
-        // 1. Xác định Tài xế (ưu tiên driverId -> khớp tên trong OCR/QR -> mặc định tài xế 1)
+        // 1. Lấy danh sách Tài xế & Xe trong PostgreSQL để đối chiếu thực tế
         var drivers = await db.Drivers.AsNoTracking().OrderBy(d => d.Id).ToListAsync(cancellationToken);
         if (drivers.Count == 0)
         {
@@ -309,35 +327,53 @@ public class WarehousePortalService(
 
         var vehicles = await db.Vehicles.AsNoTracking().OrderBy(v => v.Id).ToListAsync(cancellationToken);
 
+        var driverMatchedInText = FindDriverInText(
+            RemoveDiacritics(jsonDriver ?? rawText).ToLowerInvariant(),
+            drivers,
+            vehicles);
+
+        var branchDetectedInText = DetectBranchCodeOrNull(jsonBranch ?? normalized);
+        var hasOrderCodeInText = Regex.IsMatch(rawText, @"\bORD-[A-Z0-9-]+\b", RegexOptions.IgnoreCase);
+        var hasOrderKeywordInText = HasCoffeeOrDeliveryKeyword(
+            RemoveDiacritics($"{rawText} {jsonCargo} {request.CargoDescription}").ToLowerInvariant());
+
+        // Kiểm tra tính hợp lệ của nhãn đơn hàng: phải có ít nhất Chi nhánh/Mã đơn + 1 tín hiệu đơn hàng thực sự (Tài xế / Từ khóa nguyên liệu)
+        var effectiveBranch = !string.IsNullOrWhiteSpace(request.BranchCode)
+            ? NormalizeExplicitBranchCode(request.BranchCode)
+            : branchDetectedInText;
+
+        var signalCount =
+            (branchDetectedInText is not null ? 1 : 0) +
+            (driverMatchedInText is not null ? 1 : 0) +
+            (hasOrderCodeInText ? 1 : 0) +
+            (hasOrderKeywordInText ? 1 : 0) +
+            (hasValidOrderJson ? 1 : 0);
+
+        if (effectiveBranch is null)
+        {
+            return ServiceResult<OcrScanPushResponse>.ValidationError(
+                "Nội dung quét KHÔNG phải nhãn đơn hàng hợp lệ: chưa nhận diện được chi nhánh giao hàng (Quận 9, Quận 1 hoặc Quận 12). Hệ thống đã từ chối lưu!");
+        }
+
+        if (signalCount < 2)
+        {
+            return ServiceResult<OcrScanPushResponse>.ValidationError(
+                "Nội dung quét không đủ thông tin của đơn hàng giao nguyên liệu cà phê (cần có Chi nhánh Q.9/Q.1/Q.12 kèm tên Tài xế hoặc tên nguyên liệu/mã đơn). Hệ thống đã từ chối lưu!");
+        }
+
         var matchedDriver = request.DriverId.HasValue
             ? drivers.FirstOrDefault(d => d.Id == request.DriverId.Value)
-            : null;
+            : driverMatchedInText;
 
         if (matchedDriver is null)
         {
-            var searchDriverText = RemoveDiacritics(jsonDriver ?? rawText).ToLowerInvariant();
-            foreach (var d in drivers)
-            {
-                var normFull = RemoveDiacritics(d.FullName).ToLowerInvariant();
-                var lastName = normFull.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? normFull;
-                if (!string.IsNullOrWhiteSpace(searchDriverText) &&
-                    (searchDriverText.Contains(normFull, StringComparison.Ordinal) ||
-                     Regex.IsMatch(searchDriverText, $@"\b{Regex.Escape(lastName)}\b")))
-                {
-                    matchedDriver = d;
-                    break;
-                }
-            }
+            return ServiceResult<OcrScanPushResponse>.ValidationError(
+                $"Đã nhận diện chi nhánh {effectiveBranch}, nhưng nhãn quét chưa có tên tài xế thuộc hệ thống. Vui lòng chọn tài xế hoặc chụp rõ tên tài xế trước khi xác nhận!");
         }
 
-        matchedDriver ??= drivers[0];
         var driverIdx = Math.Max(0, drivers.FindIndex(d => d.Id == matchedDriver.Id));
         var vehiclePlate = driverIdx < vehicles.Count ? vehicles[driverIdx].LicensePlate : "--";
-
-        // 2. Xác định Chi nhánh (Q9 | Q1 | Q12)
-        var branchCode = !string.IsNullOrWhiteSpace(request.BranchCode)
-            ? request.BranchCode.Trim().ToUpperInvariant()
-            : DetectBranchCode(jsonBranch ?? normalized);
+        var branchCode = effectiveBranch;
 
         // 3. Trích xuất khối lượng (VD: "30kg", "25 kg") & mô tả nguyên liệu
         var weightKg = request.CargoWeightKg ?? jsonWeight ?? ExtractWeightKg(rawText) ?? 180m;
@@ -345,9 +381,7 @@ public class WarehousePortalService(
             ? request.CargoDescription.Trim()
             : !string.IsNullOrWhiteSpace(jsonCargo)
                 ? jsonCargo.Trim()
-                : !string.IsNullOrWhiteSpace(rawText)
-                    ? $"[OCR] {rawText}"[..Math.Min(195, rawText.Length + 6)]
-                    : "25kg hạt cà phê rang xay, 10 thùng sữa tươi thanh trùng";
+                : $"[OCR] {rawText}"[..Math.Min(195, rawText.Length + 6)];
 
         // 4. Đẩy đơn trực tiếp vào PostgreSQL qua dịch vụ chuẩn FleetDemoBoardService
         var pushRes = await fleetBoardService.PushOrderToDriverAsync(
@@ -441,13 +475,100 @@ public class WarehousePortalService(
         return result;
     }
 
-    private static string DetectBranchCode(string text)
+    private static string? DetectNonOrderScanReason(string rawText, string normalizedLower)
+    {
+        var compact = rawText.Trim();
+        if (Regex.IsMatch(compact, @"^(https?://|www\.)", RegexOptions.IgnoreCase) ||
+            Regex.IsMatch(normalizedLower, @"\b(https?://|www\.|facebook\.com|fb\.com|zalo\.me|tiktok\.com|youtube\.com|youtu\.be|shopee\.vn)\b"))
+        {
+            return "Mã vừa quét là đường dẫn Web/mạng xã hội — KHÔNG phải nhãn đơn hàng giao nguyên liệu!";
+        }
+
+        if (Regex.IsMatch(compact, @"^(WIFI:|BEGIN:VCARD|MECARD:|MATMSG:|MAILTO:|SMSTO:|TEL:|GEO:)", RegexOptions.IgnoreCase))
+        {
+            return "Mã QR vừa quét là thông tin Wi-Fi / Danh bạ / Liên hệ — KHÔNG phải đơn hàng giao nguyên liệu!";
+        }
+
+        // Chuẩn VietQR / EMVCo ngân hàng luôn bắt đầu bằng 000201
+        if (Regex.IsMatch(compact, @"^000201\d{10,}"))
+        {
+            return "Mã QR vừa quét là mã chuyển khoản ngân hàng (VietQR) — KHÔNG phải đơn hàng giao nguyên liệu!";
+        }
+
+        // Mã vạch bán lẻ siêu thị (EAN-8 / EAN-13 / UPC toàn chữ số)
+        if (Regex.IsMatch(compact, @"^[\d\s\-]{6,22}$"))
+        {
+            return "Mã vừa quét chỉ là mã vạch sản phẩm bán lẻ / dãy số — KHÔNG phải nhãn đơn hàng giao nguyên liệu!";
+        }
+
+        return null;
+    }
+
+    private static Driver? FindDriverInText(
+        string normalizedLower,
+        List<Driver> drivers,
+        List<Vehicle> vehicles)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedLower)) return null;
+
+        // 1. Khớp tên đầy đủ hoặc tên gọi của tài xế trong DB
+        foreach (var d in drivers)
+        {
+            var normFull = RemoveDiacritics(d.FullName).ToLowerInvariant();
+            var lastName = normFull.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? normFull;
+            if (normalizedLower.Contains(normFull, StringComparison.Ordinal) ||
+                Regex.IsMatch(normalizedLower, $@"\b{Regex.Escape(lastName)}\b"))
+            {
+                return d;
+            }
+        }
+
+        // 2. Khớp biển số xe (VD: 51C-456.78 hoặc 51C45678)
+        var compactText = Regex.Replace(normalizedLower, @"[\s\-\.]", "");
+        for (int i = 0; i < Math.Min(drivers.Count, vehicles.Count); i++)
+        {
+            var plateCompact = Regex.Replace(vehicles[i].LicensePlate.ToLowerInvariant(), @"[\s\-\.]", "");
+            if (plateCompact.Length >= 6 && compactText.Contains(plateCompact, StringComparison.Ordinal))
+            {
+                return drivers[i];
+            }
+        }
+
+        // 3. Khớp "xe 1".."xe 4" hoặc "driver1".."driver4"
+        var idxMatch = Regex.Match(normalizedLower, @"\b(?:xe|driver|tai\s*xe)\s*([1-4])\b");
+        if (idxMatch.Success && int.TryParse(idxMatch.Groups[1].Value, out var oneBased))
+        {
+            var idx = oneBased - 1;
+            if (idx >= 0 && idx < drivers.Count)
+            {
+                return drivers[idx];
+            }
+        }
+
+        return null;
+    }
+
+    private static string? NormalizeExplicitBranchCode(string? branchCode)
+    {
+        var code = branchCode?.Trim().ToUpperInvariant();
+        return code is "Q9" or "Q1" or "Q12" ? code : null;
+    }
+
+    private static string? DetectBranchCodeOrNull(string text)
     {
         var norm = RemoveDiacritics(text).ToLowerInvariant();
         if (Regex.IsMatch(norm, @"\b(q\.?\s*12|quan\s*12|nguyen anh thu|hiep thanh)\b")) return "Q12";
         if (Regex.IsMatch(norm, @"\b(q\.?\s*9|quan\s*9|le van viet|hiep phu|thu duc)\b")) return "Q9";
         if (Regex.IsMatch(norm, @"\b(q\.?\s*1|quan\s*1|le loi|ben nghe)\b")) return "Q1";
-        return "Q9";
+        return null;
+    }
+
+    private static bool HasCoffeeOrDeliveryKeyword(string normalizedLower)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedLower)) return false;
+        return Regex.IsMatch(
+            normalizedLower,
+            @"\b(ca\s*phe|cafe|coffee|arabica|robusta|espresso|phin|sua\s*tuoi|sua\s*dac|sua\s*yen\s*mach|sua|syrup|siro|tra\s*o\s*long|o\s*long|matcha|tran\s*chau|bot|ly\s*giay|ly\s*nhua|ong\s*hut|nap\s*cau|nguyen\s*lieu|thung|don\s*hang|giao\s*hang|giao|chi\s*nhanh|tai\s*xe|kho|quan\s*ca\s*phe|tiem\s*cafe|ord-[a-z0-9-]+)\b|\d+(?:[.,]\d+)?\s*kg\b");
     }
 
     private static decimal? ExtractWeightKg(string text)

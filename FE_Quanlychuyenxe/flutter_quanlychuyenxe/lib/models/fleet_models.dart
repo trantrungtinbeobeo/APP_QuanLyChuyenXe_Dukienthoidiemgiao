@@ -406,41 +406,76 @@ class PreviewRouteResult {
       );
 }
 
+class AddressSearchResult {
+  const AddressSearchResult({
+    required this.lat,
+    required this.lng,
+    required this.displayName,
+    required this.provider,
+  });
+
+  final double lat;
+  final double lng;
+  final String displayName;
+  final String provider;
+
+  factory AddressSearchResult.fromJson(Map<String, dynamic> json) =>
+      AddressSearchResult(
+        lat: _toDouble(json['lat']),
+        lng: _toDouble(json['lng']),
+        displayName: (json['displayName'] ?? '').toString(),
+        provider: (json['provider'] ?? '').toString(),
+      );
+}
+
 class OcrPushResult {
   const OcrPushResult({
     required this.orderId,
     required this.orderCode,
-    required this.tripCode,
+    required this.vehiclePlate,
     required this.assignedDriverName,
     required this.branchName,
     required this.cargoDescription,
     required this.cargoWeightKg,
+    required this.recordedDateVn,
     required this.scannedAtVn,
+    required this.parsedSummary,
     required this.message,
   });
 
   final int orderId;
   final String orderCode;
-  final String tripCode;
+  final String vehiclePlate;
   final String assignedDriverName;
   final String branchName;
   final String cargoDescription;
   final double cargoWeightKg;
+  final String recordedDateVn;
   final String scannedAtVn;
+  final String parsedSummary;
   final String message;
 
-  factory OcrPushResult.fromJson(Map<String, dynamic> json, String msg) =>
-      OcrPushResult(
-        orderId: _toInt(json['orderId']),
-        orderCode: (json['orderCode'] ?? '').toString(),
-        tripCode: (json['tripCode'] ?? '').toString(),
-        assignedDriverName: (json['assignedDriverName'] ?? '').toString(),
-        branchName: (json['branchName'] ?? '').toString(),
-        cargoDescription: (json['cargoDescription'] ?? '').toString(),
-        cargoWeightKg: _toDouble(json['cargoWeightKg']),
-        scannedAtVn: (json['scannedAtVn'] ?? '').toString(),
-        message: msg,
-      );
+  factory OcrPushResult.fromJson(Map<String, dynamic> json, String msg) {
+    final driverName =
+        (json['driverName'] ?? json['assignedDriverName'] ?? '').toString();
+    final timeVn =
+        (json['recordedTimeVn'] ?? json['scannedAtVn'] ?? '').toString();
+    final dateVn = (json['recordedDateVn'] ?? '').toString();
+
+    return OcrPushResult(
+      orderId: _toInt(json['orderId']),
+      orderCode: (json['orderCode'] ?? '').toString(),
+      vehiclePlate: (json['vehiclePlate'] ?? json['tripCode'] ?? '').toString(),
+      assignedDriverName: driverName.isNotEmpty ? driverName : 'Tài xế kho',
+      branchName: (json['branchName'] ?? '').toString(),
+      cargoDescription: (json['cargoDescription'] ?? '').toString(),
+      cargoWeightKg: _toDouble(json['cargoWeightKg']),
+      recordedDateVn: dateVn,
+      scannedAtVn: timeVn.isNotEmpty ? timeVn : formatVnHourMinuteSecond(DateTime.now()),
+      parsedSummary: (json['parsedSummary'] ?? '').toString(),
+      message: msg,
+    );
+  }
 }
 
 double _toDouble(dynamic value, {double fallback = 0.0}) {
@@ -465,6 +500,15 @@ String formatVnHourMinute(DateTime? utcDate) {
   final hh = vn.hour.toString().padLeft(2, '0');
   final mm = vn.minute.toString().padLeft(2, '0');
   return '$hh:$mm';
+}
+
+String formatVnHourMinuteSecond(DateTime? utcDate) {
+  if (utcDate == null) return '--:--:--';
+  final vn = utcDate.toUtc().add(const Duration(hours: 7));
+  final hh = vn.hour.toString().padLeft(2, '0');
+  final mm = vn.minute.toString().padLeft(2, '0');
+  final ss = vn.second.toString().padLeft(2, '0');
+  return '$hh:$mm:$ss';
 }
 
 String formatRemainingMeters(double meters) {

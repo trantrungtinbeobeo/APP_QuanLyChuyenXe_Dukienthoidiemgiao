@@ -10,7 +10,7 @@ import 'login_screen.dart';
 
 /// Màn hình chính cho 4 tài khoản Tài xế:
 /// - Tab 1: Danh sách đơn hôm nay (đồng bộ realtime từ PostgreSQL & Quét OCR Quản lý kho)
-/// - Tab 2: Bản đồ Live ETA riêng của tài xế (OSM + TomTom Traffic + GPS Thật 3G / Chạy tuyến + Thông báo tiến trình Android)
+/// - Tab 2: Bản đồ Live ETA riêng của tài xế (OSM Hiện đại y chang Web + TomTom Traffic + GPS Thật 3G / Chạy tuyến + Thông báo tiến trình Android)
 class DriverShellScreen extends StatefulWidget {
   const DriverShellScreen({super.key, required this.session});
 
@@ -27,6 +27,10 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
 
   double _depotLat = 10.8018;
   double _depotLng = 106.7147;
+  String _depotLabel = 'Kho Nguyên Liệu Cà Phê';
+  bool _hasCustomDepot = false;
+  bool _isJamAheadActive = false;
+  ({double lat, double lng, int nonce})? _focusStopRequest;
 
   FleetMemberSnapshot? _myMember;
   LiveTrackingUpdate? _latestLiveUpdate;
@@ -50,6 +54,9 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
       onOrdersOrScheduleChanged: () {
         _loadFleetForMe();
       },
+      onSimulationStateChanged: () {
+        _loadFleetForMe();
+      },
     );
 
     _bootstrap();
@@ -70,13 +77,19 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
     if (mounted) setState(() => _isLoading = true);
     try {
       final snapshot = await FleetApiService.getFleetSnapshot(
-        depotLat: _depotLat,
-        depotLng: _depotLng,
+        depotLat: _hasCustomDepot ? _depotLat : null,
+        depotLng: _hasCustomDepot ? _depotLng : null,
       );
       if (!mounted) return;
       final me = snapshot.findByDriverId(_driverId);
       setState(() {
         _myMember = me;
+        _isJamAheadActive = snapshot.isJamAheadActive;
+        if (!_hasCustomDepot) {
+          _depotLat = snapshot.depotLat;
+          _depotLng = snapshot.depotLng;
+          _depotLabel = snapshot.depotAddress;
+        }
         if (me?.isInTransit != true) {
           _latestLiveUpdate = null;
         }
@@ -118,6 +131,17 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
         ),
       );
     }
+  }
+
+  void _openMapAtOrder(DriverOrderItem order) {
+    setState(() {
+      _selectedIndex = 1;
+      _focusStopRequest = (
+        lat: order.deliveryLat,
+        lng: order.deliveryLng,
+        nonce: DateTime.now().microsecondsSinceEpoch,
+      );
+    });
   }
 
   Future<void> _logout() async {
@@ -174,21 +198,31 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
             signalRConnected: _signalRConnected,
             onRefresh: _loadFleetForMe,
             onOpenMap: () => setState(() => _selectedIndex = 1),
+            onTapOrder: _openMapAtOrder,
             onMarkDelivered: _markOrderDelivered,
           ),
           DriverMapTab(
+            isVisible: _selectedIndex == 1,
             session: widget.session,
             member: _myMember,
             externalLiveUpdate: _latestLiveUpdate,
             depotLat: _depotLat,
             depotLng: _depotLng,
+            depotLabel: _depotLabel,
+            hasCustomDepot: _hasCustomDepot,
+            serverJamAheadActive: _isJamAheadActive,
+            focusStopRequest: _focusStopRequest,
             signalR: _signalR,
-            onDepotChanged: (lat, lng, _) {
+            onDepotChanged: (lat, lng, label, {bool userInitiated = true}) {
               setState(() {
                 _depotLat = lat;
                 _depotLng = lng;
+                _depotLabel = label;
+                if (userInitiated) _hasCustomDepot = true;
               });
-              _loadFleetForMe();
+              if (userInitiated) {
+                _loadFleetForMe();
+              }
             },
             onLiveUpdateReceived: (u) {
               setState(() => _latestLiveUpdate = u);

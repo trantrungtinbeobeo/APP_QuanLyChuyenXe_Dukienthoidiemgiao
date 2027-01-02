@@ -1,17 +1,18 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
 import '../models/auth_session.dart';
 import '../models/fleet_models.dart';
 import '../services/fleet_api_service.dart';
+import '../utils/ocr_order_validator.dart';
 import 'login_screen.dart';
 
 /// Màn hình dành riêng cho Quản lý kho khi đăng nhập trên điện thoại Flutter:
-/// Chỉ mở đúng chức năng Quét nhãn giấy OCR / mã QR bằng Google ML Kit -> đẩy thẳng vào PostgreSQL
-/// và đồng bộ realtime lên Lịch biểu hôm nay trên Web & App Tài xế.
+/// Chỉ mở đúng chức năng Quét nhãn giấy OCR / mã QR bằng Google ML Kit -> kiểm duyệt đúng nhãn đơn hàng
+/// -> đẩy thẳng vào PostgreSQL và đồng bộ realtime lên Lịch biểu hôm nay trên Web & App Tài xế.
 class ManagerOcrShellScreen extends StatefulWidget {
   const ManagerOcrShellScreen({super.key, required this.session});
 
@@ -30,10 +31,11 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
   bool _isScanning = false;
   bool _isSubmitting = false;
   String? _capturedImagePath;
-  String? _detectedSourceType; // "QR Code" | "OCR Văn bản"
+  String? _detectedSourceType; // "Mã QR / Barcode" | "OCR Văn bản"
   String? _selectedBranchCode; // null = tự nhận từ văn bản OCR, hoặc Q9 / Q1 / Q12
   int? _selectedDriverId; // null = tự nhận theo tên tài xế trong văn bản OCR
 
+  OcrOrderValidationResult? _validation;
   List<FleetMemberSnapshot> _drivers = [];
   final List<OcrPushResult> _recentPushes = [];
 
@@ -45,11 +47,15 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
   @override
   void initState() {
     super.initState();
+    _rawTextCtrl.addListener(_revalidateLive);
+    _cargoCtrl.addListener(_revalidateLive);
     _loadDrivers();
   }
 
   @override
   void dispose() {
+    _rawTextCtrl.removeListener(_revalidateLive);
+    _cargoCtrl.removeListener(_revalidateLive);
     _rawTextCtrl.dispose();
     _cargoCtrl.dispose();
     _weightCtrl.dispose();
@@ -61,16 +67,36 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
       final snap = await FleetApiService.getFleetSnapshot();
       if (mounted) {
         setState(() => _drivers = snap.fleet);
+        _revalidateLive();
       }
     } catch (_) {
-      // Backend tự động nhận diện tài xế theo tên trong OCR ngay cả khi chưa tải danh sách
+      // Validator & Backend đều tự đối chiếu theo 4 tài xế mặc định khi mạng chậm
     }
+  }
+
+  void _revalidateLive() {
+    if (!mounted) return;
+    final raw = _rawTextCtrl.text.trim();
+    if (raw.isEmpty) {
+      if (_validation != null) setState(() => _validation = null);
+      return;
+    }
+
+    final result = OcrOrderValidator.analyze(
+      rawText: raw,
+      drivers: _drivers,
+      manualDriverId: _selectedDriverId,
+      manualBranchCode: _selectedBranchCode,
+      manualCargoNote: _cargoCtrl.text.trim(),
+    );
+
+    setState(() => _validation = result);
   }
 
   Future<void> _scanWithMlKit(ImageSource source) async {
     if (!_supportsMlKit) {
       _showSnack(
-        'Google ML Kit Camera chỉ chạy trên điện thoại Android/iOS. Bạn vẫn có thể nhập hoặc dán nhãn giấy vào ô bên dưới để đẩy đơn!',
+        'Google ML Kit Camera chỉ chạy trên điện thoại Android/iOS. Bạn vẫn có thể nhập nhãn đơn hợp lệ vào ô bên dưới!',
         isWarn: true,
       );
       return;
@@ -124,20 +150,62 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
       }
 
       if (!mounted) return;
+
+      if (extracted.isEmpty) {
+        setState(() {
+          _capturedImagePath = picked.path;
+          _detectedSourceType = null;
+          _rawTextCtrl.clear();
+          _selectedBranchCode = null;
+          _selectedDriverId = null;
+          _validation = const OcrOrderValidationResult(
+            isValid: false,
+            isBlockedNonOrder: true,
+            reason:
+                'Không đọc được chữ hoặc mã QR nào trong ảnh — không phải nhãn đơn hàng. Hãy chụp lại rõ nét mảnh giấy dán thùng!',
+          );
+        });
+        _showSnack('❌ Không phát hiện chữ/QR đơn hàng trong ảnh vừa chụp!', isError: true);
+        return;
+      }
+
+      // 3. Kiểm duyệt chặt xem nội dung vừa quét có thực sự liên quan đến đơn hàng giao nguyên liệu cà phê không!
+      final check = OcrOrderValidator.analyze(
+        rawText: extracted,
+        drivers: _drivers,
+      );
+
+      final matchedDriverExistsInDropdown = check.detectedDriverId != null &&
+          _drivers.any((d) => d.driverId == check.detectedDriverId);
+
       setState(() {
         _capturedImagePath = picked.path;
         _detectedSourceType = sourceType;
         _rawTextCtrl.text = extracted;
+        _validation = check;
+
+        if (check.isBlockedNonOrder) {
+          _selectedBranchCode = null;
+          _selectedDriverId = null;
+        } else {
+          _selectedBranchCode = check.detectedBranchCode;
+          _selectedDriverId =
+              matchedDriverExistsInDropdown ? check.detectedDriverId : null;
+          if (check.detectedWeightKg != null && check.detectedWeightKg! > 0) {
+            _weightCtrl.text = check.detectedWeightKg!
+                .toStringAsFixed(check.detectedWeightKg! % 1 == 0 ? 0 : 1);
+          }
+          if (check.detectedCargoFromJson != null &&
+              check.detectedCargoFromJson!.isNotEmpty) {
+            _cargoCtrl.text = check.detectedCargoFromJson!;
+          }
+        }
       });
 
-      if (extracted.isEmpty) {
-        _showSnack(
-          'Không đọc được chữ/QR trong ảnh. Hãy chụp rõ nét hơn hoặc gõ nhanh vào ô văn bản!',
-          isWarn: true,
-        );
+      if (check.isValid) {
+        _showSnack('✅ Đã xác thực nhãn đơn hàng ($sourceType)! Bấm Xác nhận để đẩy vào Lịch biểu.');
       } else {
-        _autoPreselectFromText(extracted);
-        _showSnack('✅ Đã quét $sourceType thành công! Kiểm tra lại rồi bấm Xác nhận đẩy đơn.');
+        _showSnack('🚫 Từ chối: ${check.reason}', isError: true);
       }
     } catch (e) {
       _showSnack('Lỗi quét ML Kit: $e', isError: true);
@@ -146,34 +214,31 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
     }
   }
 
-  void _autoPreselectFromText(String text) {
-    final lower = text.toLowerCase();
-
-    // Nhận diện nhanh Quận 9 / Quận 1 / Quận 12
-    String? branch;
-    if (RegExp(r'\b(q\.?\s*12|quận\s*12|quan\s*12)\b').hasMatch(lower)) {
-      branch = 'Q12';
-    } else if (RegExp(r'\b(q\.?\s*9|quận\s*9|quan\s*9|thủ đức|thu duc)\b').hasMatch(lower)) {
-      branch = 'Q9';
-    } else if (RegExp(r'\b(q\.?\s*1|quận\s*1|quan\s*1)\b').hasMatch(lower)) {
-      branch = 'Q1';
-    }
-
-    // Nhận diện khối lượng (VD: 30kg)
-    final weightMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*kg', caseSensitive: false).firstMatch(text);
-    if (weightMatch != null) {
-      _weightCtrl.text = weightMatch.group(1)!.replaceAll(',', '.');
-    }
-
+  void _clearCurrentScan() {
     setState(() {
-      _selectedBranchCode = branch;
+      _capturedImagePath = null;
+      _detectedSourceType = null;
+      _rawTextCtrl.clear();
+      _cargoCtrl.clear();
+      _selectedBranchCode = null;
+      _selectedDriverId = null;
+      _validation = null;
     });
   }
 
   Future<void> _pushOrderToDatabase() async {
     final raw = _rawTextCtrl.text.trim();
-    if (raw.isEmpty) {
-      _showSnack('Vui lòng quét ảnh nhãn hoặc nhập nội dung đơn trước khi xác nhận!', isWarn: true);
+    final check = OcrOrderValidator.analyze(
+      rawText: raw,
+      drivers: _drivers,
+      manualDriverId: _selectedDriverId,
+      manualBranchCode: _selectedBranchCode,
+      manualCargoNote: _cargoCtrl.text.trim(),
+    );
+
+    setState(() => _validation = check);
+    if (!check.isValid) {
+      _showSnack('🚫 Không thể xác nhận: ${check.reason}', isError: true);
       return;
     }
 
@@ -182,10 +247,12 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
       final weight = double.tryParse(_weightCtrl.text.trim().replaceAll(',', '.'));
       final res = await FleetApiService.pushOcrScannedOrder(
         rawText: raw,
-        driverId: _selectedDriverId,
-        branchCode: _selectedBranchCode,
-        cargoDescription: _cargoCtrl.text.trim().isEmpty ? null : _cargoCtrl.text.trim(),
+        driverId: _selectedDriverId ?? check.detectedDriverId,
+        branchCode: _selectedBranchCode ?? check.detectedBranchCode,
+        cargoDescription:
+            _cargoCtrl.text.trim().isEmpty ? null : _cargoCtrl.text.trim(),
         cargoWeightKg: weight,
+        scannedBy: widget.session.displayName,
       );
 
       if (!mounted) return;
@@ -195,10 +262,13 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
         _cargoCtrl.clear();
         _capturedImagePath = null;
         _detectedSourceType = null;
+        _selectedBranchCode = null;
+        _selectedDriverId = null;
+        _validation = null;
       });
       _showSnack('🎉 ${res.message}');
     } catch (e) {
-      _showSnack('Lỗi đẩy đơn vào PostgreSQL: $e', isError: true);
+      _showSnack('Backend từ chối đơn: $e', isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -216,13 +286,15 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
               : isWarn
                   ? const Color(0xFFB45309)
                   : const Color(0xFF00796B),
-          duration: const Duration(seconds: 3),
+          duration: const Duration(seconds: 4),
         ),
       );
   }
 
   @override
   Widget build(BuildContext context) {
+    final canSubmit = !_isSubmitting && (_validation?.isValid == true);
+
     return Scaffold(
       backgroundColor: const Color(0xFFF1F5F9),
       appBar: AppBar(
@@ -280,7 +352,7 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Chụp mảnh giấy ghi tên tài xế & quận hoặc quét mã QR → tự lưu vào PostgreSQL theo đúng ngày giờ hiện tại và đồng bộ ngay lên Web & App Tài xế.',
+                  'Hệ thống tự kiểm duyệt nhãn hợp lệ (gồm Chi nhánh Q.9/Q.1/Q.12 + Tài xế hoặc nguyên liệu) và tự động từ chối ảnh/QR không liên quan đến đơn hàng.',
                   style: TextStyle(color: Colors.white70, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
@@ -334,48 +406,63 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
 
           const SizedBox(height: 14),
 
-          // 2. Ảnh vừa chụp & Form xem trước / chỉnh nhanh trước khi đẩy vào PostgreSQL
+          // 2. Ảnh vừa chụp, Khung kiểm duyệt hợp lệ & Form xác nhận đẩy vào PostgreSQL
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
+              border: Border.all(
+                color: _validation == null
+                    ? const Color(0xFFE2E8F0)
+                    : _validation!.isValid
+                        ? const Color(0xFF6EE7B7)
+                        : const Color(0xFFFCA5A5),
+                width: _validation == null ? 1 : 1.5,
+              ),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    const Text(
-                      'Kết quả nhận diện & Xác nhận đơn',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 14.5,
+                    const Expanded(
+                      child: Text(
+                        'Kết quả nhận diện & Kiểm duyệt đơn',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14.5,
+                        ),
                       ),
                     ),
-                    const Spacer(),
-                    if (_detectedSourceType != null)
+                    if (_detectedSourceType != null) ...[
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE6F7F4),
+                          color: _validation?.isValid == true
+                              ? const Color(0xFFE6F7F4)
+                              : const Color(0xFFFEF2F2),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
                           _detectedSourceType!,
-                          style: const TextStyle(
-                            color: Color(0xFF00796B),
+                          style: TextStyle(
+                            color: _validation?.isValid == true
+                                ? const Color(0xFF00796B)
+                                : const Color(0xFFB91C1C),
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
+                    ],
                   ],
                 ),
+
                 if (_capturedImagePath != null && !kIsWeb) ...[
                   const SizedBox(height: 10),
                   ClipRRect(
@@ -388,6 +475,13 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                     ),
                   ),
                 ],
+
+                // Khung báo kết quả kiểm duyệt hợp lệ / từ chối ảnh linh tinh
+                if (_validation != null) ...[
+                  const SizedBox(height: 10),
+                  _buildValidationBanner(_validation!),
+                ],
+
                 const SizedBox(height: 10),
                 TextField(
                   controller: _rawTextCtrl,
@@ -432,7 +526,10 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                             ),
                           ),
                         ],
-                        onChanged: (v) => setState(() => _selectedDriverId = v),
+                        onChanged: (v) {
+                          setState(() => _selectedDriverId = v);
+                          _revalidateLive();
+                        },
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -466,8 +563,10 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                             child: Text('Quận 12'),
                           ),
                         ],
-                        onChanged: (v) =>
-                            setState(() => _selectedBranchCode = v),
+                        onChanged: (v) {
+                          setState(() => _selectedBranchCode = v);
+                          _revalidateLive();
+                        },
                       ),
                     ),
                   ],
@@ -510,9 +609,10 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: _isSubmitting ? null : _pushOrderToDatabase,
+                    onPressed: canSubmit ? _pushOrderToDatabase : null,
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFF00A88F),
+                      disabledBackgroundColor: const Color(0xFFCBD5E1),
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 13),
                       shape: RoundedRectangleBorder(
@@ -528,11 +628,18 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                               color: Colors.white,
                             ),
                           )
-                        : const Icon(Icons.cloud_upload_outlined, size: 19),
+                        : Icon(
+                            canSubmit
+                                ? Icons.cloud_upload_outlined
+                                : Icons.block_rounded,
+                            size: 19,
+                          ),
                     label: Text(
                       _isSubmitting
                           ? 'Đang đẩy đơn lên hệ thống...'
-                          : 'Xác nhận đẩy đơn vào Lịch biểu hôm nay',
+                          : canSubmit
+                              ? 'Xác nhận đẩy đơn vào Lịch biểu hôm nay'
+                              : 'Cần quét đúng nhãn đơn hàng để xác nhận',
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   ),
@@ -591,7 +698,7 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '→ ${item.assignedDriverName} (${item.branchName})',
+                            '→ ${item.assignedDriverName}${item.vehiclePlate.isNotEmpty ? " (${item.vehiclePlate})" : ""} • ${item.branchName}',
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 13,
@@ -600,7 +707,9 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                           ),
                         ),
                         Text(
-                          item.scannedAtVn,
+                          item.recordedDateVn.isNotEmpty
+                              ? '${item.scannedAtVn} • ${item.recordedDateVn}'
+                              : item.scannedAtVn,
                           style: const TextStyle(
                             fontSize: 11,
                             color: Color(0xFF64748B),
@@ -620,6 +729,102 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildValidationBanner(OcrOrderValidationResult check) {
+    final isOk = check.isValid;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: isOk ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: isOk ? const Color(0xFF6EE7B7) : const Color(0xFFFCA5A5),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                isOk ? Icons.verified_rounded : Icons.gpp_bad_rounded,
+                size: 19,
+                color: isOk ? const Color(0xFF059669) : const Color(0xFFDC2626),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  check.reason,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: isOk
+                        ? const Color(0xFF065F46)
+                        : const Color(0xFF991B1B),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (check.matchedSignals.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: check.matchedSignals
+                  .map(
+                    (sig) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isOk
+                            ? const Color(0xFFD1FAE5)
+                            : const Color(0xFFFEE2E2),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '✓ $sig',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: isOk
+                              ? const Color(0xFF047857)
+                              : const Color(0xFFB91C1C),
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+          if (!isOk) ...[
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _clearCurrentScan,
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFFB91C1C),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+                label: const Text(
+                  'Xóa & Quét lại',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

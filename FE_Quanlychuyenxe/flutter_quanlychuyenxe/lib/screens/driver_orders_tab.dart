@@ -10,6 +10,7 @@ class DriverOrdersTab extends StatelessWidget {
     required this.signalRConnected,
     required this.onRefresh,
     required this.onOpenMap,
+    required this.onTapOrder,
     required this.onMarkDelivered,
   });
 
@@ -19,7 +20,34 @@ class DriverOrdersTab extends StatelessWidget {
   final bool signalRConnected;
   final Future<void> Function() onRefresh;
   final VoidCallback onOpenMap;
+  final void Function(DriverOrderItem order) onTapOrder;
   final Future<void> Function(int orderId) onMarkDelivered;
+
+  Future<void> _confirmDelivered(BuildContext context, DriverOrderItem order) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xác nhận giao xong đơn?'),
+        content: Text(
+          'Xác nhận đã giao nguyên liệu cho "${order.customerName}" (${order.orderCode})?\nTrạng thái sẽ đồng bộ tức thì lên Lịch biểu Web Quản lý kho.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Chưa'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF008571)),
+            child: const Text('Xác nhận đã giao'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await onMarkDelivered(order.id);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -152,15 +180,16 @@ class DriverOrdersTab extends StatelessWidget {
           const SizedBox(height: 16),
           Row(
             children: [
-              const Text(
-                'Danh sách đơn nguyên liệu hôm nay',
-                style: TextStyle(
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF0F172A),
+              const Expanded(
+                child: Text(
+                  'Danh sách đơn nguyên liệu hôm nay',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0F172A),
+                  ),
                 ),
               ),
-              const Spacer(),
               if (isLoading)
                 const SizedBox(
                   width: 16,
@@ -233,26 +262,29 @@ class DriverOrdersTab extends StatelessWidget {
                     member?.estimatedArrivalUtc;
               }
 
-              return Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: isRunning && !order.isDelivered
-                        ? const Color(0xFF99F6E4)
-                        : const Color(0xFFE2E8F0),
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x0A0F172A),
-                      blurRadius: 8,
-                      offset: Offset(0, 2),
+              return InkWell(
+                onTap: () => onTapOrder(order),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isRunning && !order.isDelivered
+                          ? const Color(0xFF99F6E4)
+                          : const Color(0xFFE2E8F0),
                     ),
-                  ],
-                ),
-                child: Column(
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x0A0F172A),
+                        blurRadius: 8,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
@@ -361,36 +393,42 @@ class DriverOrdersTab extends StatelessWidget {
                     Row(
                       children: [
                         if (order.isDelivered)
-                          Text(
-                            'Giao xong lúc ${formatVnHourMinute(order.deliveredAt)}',
-                            style: const TextStyle(
-                              color: Color(0xFF15803D),
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
+                          Expanded(
+                            child: Text(
+                              'Giao xong lúc ${formatVnHourMinute(order.deliveredAt)}',
+                              style: const TextStyle(
+                                color: Color(0xFF15803D),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           )
                         else if (isRunning && etaUtc != null)
-                          Text(
-                            'Dự kiến đến: ${formatVnHourMinute(etaUtc)} (còn ${liveUpdate?.estimatedRemainingMinutes ?? member?.estimatedRemainingMinutes ?? 0}p)',
-                            style: const TextStyle(
-                              color: Color(0xFF008270),
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
+                          Expanded(
+                            child: Text(
+                              'Dự kiến đến: ${formatVnHourMinute(etaUtc)} (còn ${liveUpdate?.estimatedRemainingMinutes ?? member?.estimatedRemainingMinutes ?? 0}p${liveUpdate != null ? " • ${formatRemainingMeters(liveUpdate!.remainingDistanceMeters)}" : ""})',
+                              style: const TextStyle(
+                                color: Color(0xFF008270),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
                           )
                         else
-                          const Text(
-                            'Chờ xuất phát từ Kho',
-                            style: TextStyle(
-                              color: Color(0xFF64748B),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                          const Expanded(
+                            child: Text(
+                              'Chờ xuất phát từ Kho',
+                              style: TextStyle(
+                                color: Color(0xFF64748B),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        const Spacer(),
+                        const SizedBox(width: 8),
                         if (!order.isDelivered && isRunning)
                           FilledButton.tonalIcon(
-                            onPressed: () => onMarkDelivered(order.id),
+                            onPressed: () => _confirmDelivered(context, order),
                             style: FilledButton.styleFrom(
                               backgroundColor: const Color(0xFFE6F7F4),
                               foregroundColor: const Color(0xFF00796B),
@@ -414,6 +452,7 @@ class DriverOrdersTab extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
               );
             }),
         ],

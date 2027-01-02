@@ -1,15 +1,14 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:material_ui/material_ui.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
-import '../config/api_config.dart';
+import 'package:material_ui/material_ui.dart';
 import '../models/auth_session.dart';
 import '../models/fleet_models.dart';
 import '../services/delivery_notification_service.dart';
 import '../services/fleet_api_service.dart';
 import '../services/signalr_service.dart';
+import '../widgets/osm_live_map_view.dart';
 
 class _AmbientCar {
   _AmbientCar({
@@ -31,24 +30,39 @@ class _AmbientCar {
 class DriverMapTab extends StatefulWidget {
   const DriverMapTab({
     super.key,
+    required this.isVisible,
     required this.session,
     required this.member,
     required this.externalLiveUpdate,
     required this.depotLat,
     required this.depotLng,
+    required this.depotLabel,
+    required this.hasCustomDepot,
+    required this.serverJamAheadActive,
+    required this.focusStopRequest,
     required this.signalR,
     required this.onDepotChanged,
     required this.onLiveUpdateReceived,
     required this.onBoardNeedRefresh,
   });
 
+  final bool isVisible;
   final AuthSession session;
   final FleetMemberSnapshot? member;
   final LiveTrackingUpdate? externalLiveUpdate;
   final double depotLat;
   final double depotLng;
+  final String depotLabel;
+  final bool hasCustomDepot;
+  final bool serverJamAheadActive;
+  final ({double lat, double lng, int nonce})? focusStopRequest;
   final TrackingSignalRService signalR;
-  final void Function(double lat, double lng, String label) onDepotChanged;
+  final void Function(
+    double lat,
+    double lng,
+    String label, {
+    bool userInitiated,
+  }) onDepotChanged;
   final void Function(LiveTrackingUpdate update) onLiveUpdateReceived;
   final Future<void> Function() onBoardNeedRefresh;
 
@@ -58,13 +72,18 @@ class DriverMapTab extends StatefulWidget {
 
 class _DriverMapTabState extends State<DriverMapTab>
     with AutomaticKeepAliveClientMixin {
-  final MapController _mapController = MapController();
+  final OsmLiveMapController _mapController = OsmLiveMapController();
+
+  String _mapStyleId = 'osm_liberty'; // Mặc định y chang Web: 🎨 OSM Hiện đại
+  int _routeRevision = 0;
+  int? _loadedTripId;
 
   bool _tomtomTrafficAvailable = false;
   bool _showTomTomTraffic = true;
   int _trafficTileVersion = 1;
   bool _showAmbientCars = true;
   bool _pinDestinationMode = false;
+  bool _followTruck = false;
   bool _isBusy = false;
   String? _busyMessage;
 
@@ -91,10 +110,13 @@ class _DriverMapTabState extends State<DriverMapTab>
   bool _simInFlight = false;
   int _pauseHeartbeatTick = 0;
 
-  // Xe con lưu thông trên tuyến
+  // Xe con lưu thông trên tuyến (chỉ bật ở chế độ Chạy tuyến, KHÔNG chạy khi ở GPS Thật 3G)
   Timer? _carTimer;
   final List<_AmbientCar> _ambientCars = [];
   DateTime _lastCarTick = DateTime.now();
+
+  // Tự động làm mới lớp lưu lượng TomTom mỗi 3 phút CHỈ KHI xe đang giao hàng (0 quota khi đứng yên!)
+  Timer? _trafficAutoRefreshTimer;
 
   // Stream GPS thật (3G ngoài đường)
   StreamSubscription<Position>? _realGpsSub;
@@ -108,14 +130,39 @@ class _DriverMapTabState extends State<DriverMapTab>
   @override
   void initState() {
     super.initState();
+    _isJamAhead = widget.serverJamAheadActive;
     _currentTruckPos = LatLng(widget.depotLat, widget.depotLng);
     DeliveryNotificationService.instance.initialize();
     _initMapConfigAndSync();
+
+    _trafficAutoRefreshTimer = Timer.periodic(
+      const Duration(minutes: 3),
+      (_) {
+        if (mounted &&
+            widget.member?.isInTransit == true &&
+            _tomtomTrafficAvailable &&
+            _showTomTomTraffic) {
+          setState(() => _trafficTileVersion++);
+        }
+      },
+    );
   }
 
   @override
   void didUpdateWidget(covariant DriverMapTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+
+    if (widget.serverJamAheadActive != oldWidget.serverJamAheadActive) {
+      _isJamAhead = widget.serverJamAheadActive;
+    }
+
+    if (widget.focusStopRequest != null &&
+        widget.focusStopRequest?.nonce != oldWidget.focusStopRequest?.nonce) {
+      final f = widget.focusStopRequest!;
+      _followTruck = false;
+      _mapController.moveTo(f.lat, f.lng, zoom: 16.5);
+    }
+
     final ext = widget.externalLiveUpdate;
     if (ext != null && ext != oldWidget.externalLiveUpdate) {
       _applyLiveUpdate(ext, notifyParent: false);
@@ -125,14 +172,19 @@ class _DriverMapTabState extends State<DriverMapTab>
     if (me != null &&
         me.isInTransit &&
         me.activeTripId != null &&
-        _activeRoute == null &&
+        (_activeRoute == null || _loadedTripId != me.activeTripId) &&
         !_isBusy) {
       _loadRunningTripRouteAndState(me.activeTripId!);
     }
-    if (me != null && !me.isInTransit && _liveUpdate != null) {
+
+    if (me != null && !me.isInTransit && (_liveUpdate != null || _loadedTripId != null)) {
       _stopAllTrackers();
       setState(() {
+        _loadedTripId = null;
         _liveUpdate = null;
+        _activeRoute = _previewRoute?.route;
+        _routeRevision++;
+        _followTruck = false;
         _currentTruckPos = LatLng(widget.depotLat, widget.depotLng);
       });
     }
@@ -140,6 +192,7 @@ class _DriverMapTabState extends State<DriverMapTab>
 
   @override
   void dispose() {
+    _trafficAutoRefreshTimer?.cancel();
     _stopAllTrackers();
     super.dispose();
   }
@@ -159,6 +212,7 @@ class _DriverMapTabState extends State<DriverMapTab>
   }
 
   Future<void> _loadRunningTripRouteAndState(int tripId) async {
+    _loadedTripId = tripId;
     try {
       final results = await Future.wait([
         FleetApiService.getCachedTripRoute(tripId),
@@ -169,9 +223,21 @@ class _DriverMapTabState extends State<DriverMapTab>
       final route = results[0] as ComputedRoute;
       final live = results[1] as LiveTrackingUpdate;
 
+      // Nếu tài xế chưa tự đặt Kho riêng trên điện thoại, đồng bộ điểm Kho theo đúng điểm xuất phát của chuyến (giống hệt Web!)
+      if (!widget.hasCustomDepot && route.polyline.isNotEmpty) {
+        final origin = route.polyline.first;
+        widget.onDepotChanged(
+          origin.lat,
+          origin.lng,
+          'Điểm xuất phát chuyến ${live.tripCode}',
+          userInitiated: false,
+        );
+      }
+
       setState(() {
         _previewRoute = null;
         _activeRoute = route;
+        _routeRevision++;
         _liveUpdate = live;
         _currentTruckPos = LatLng(live.lat, live.lng);
         _cumLen = _buildCumulativeLengths(route.polyline);
@@ -179,14 +245,22 @@ class _DriverMapTabState extends State<DriverMapTab>
 
       widget.onLiveUpdateReceived(live);
       await widget.signalR.joinTripGroup(tripId);
-      _rebuildAmbientCars();
-      _fitRouteBounds(route.polyline);
+
+      if (_useRealGpsMode) {
+        _stopRouteSimulation();
+        if (_realGpsSub == null) {
+          await _startRealGpsTracking(tripId);
+        }
+      } else {
+        _rebuildAmbientCars();
+      }
+      _mapController.fitRoute();
     } catch (_) {
-      // ignore transient error
+      _loadedTripId = null;
     }
   }
 
-  // ================= ĐỊNH VỊ GPS THẬT LÀM KHO / CHẠY NGOÀI ĐƯỜNG 3G =================
+  // ================= ĐỊNH VỊ GPS THẬT / TÌM ĐỊA CHỈ LÀM KHO =================
   Future<bool> _ensureLocationPermission() async {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
@@ -224,6 +298,7 @@ class _DriverMapTabState extends State<DriverMapTab>
         pos.latitude,
         pos.longitude,
         'Vị trí GPS hiện tại (±${pos.accuracy.round()}m)',
+        userInitiated: true,
       );
       if (mounted) {
         setState(() {
@@ -231,11 +306,76 @@ class _DriverMapTabState extends State<DriverMapTab>
             _currentTruckPos = LatLng(pos.latitude, pos.longitude);
           }
         });
-        _mapController.move(LatLng(pos.latitude, pos.longitude), 15.5);
+        _mapController.moveTo(pos.latitude, pos.longitude, zoom: 15.5);
         _showSnack('📍 Đã đặt vị trí hiện tại làm Kho (±${pos.accuracy.round()}m)!');
       }
     } catch (e) {
       _showSnack('Không lấy được GPS hiện tại: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBusy = false;
+          _busyMessage = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _openSearchDepotDialog() async {
+    final ctrl = TextEditingController();
+    final query = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Tìm địa chỉ Kho tại Việt Nam'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textInputAction: TextInputAction.search,
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          decoration: const InputDecoration(
+            labelText: 'Nhập địa chỉ / địa danh',
+            hintText: 'VD: Vinhomes Grand Park, 188 Lê Văn Việt...',
+            prefixIcon: Icon(Icons.search),
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('Tìm & Đặt Kho'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (query == null || query.isEmpty) return;
+
+    setState(() {
+      _isBusy = true;
+      _busyMessage = 'Đang tìm địa chỉ "$query"...';
+    });
+
+    try {
+      final hit = await FleetApiService.searchVietnamAddress(query);
+      if (!mounted) return;
+      widget.onDepotChanged(
+        hit.lat,
+        hit.lng,
+        hit.displayName,
+        userInitiated: true,
+      );
+      if (widget.member?.isInTransit != true) {
+        setState(() => _currentTruckPos = LatLng(hit.lat, hit.lng));
+      }
+      _mapController.moveTo(hit.lat, hit.lng, zoom: 16);
+      _showSnack('📍 Đã đặt Kho tại: ${hit.displayName}');
+    } catch (e) {
+      _showSnack('Không tìm thấy địa chỉ: $e', isWarn: true);
     } finally {
       if (mounted) {
         setState(() {
@@ -264,6 +404,7 @@ class _DriverMapTabState extends State<DriverMapTab>
         driverId: _driverId,
         depotLat: widget.depotLat,
         depotLng: widget.depotLng,
+        depotAddress: widget.depotLabel,
         destLat: destLat,
         destLng: destLng,
         forceRefresh: forceRefresh,
@@ -273,9 +414,10 @@ class _DriverMapTabState extends State<DriverMapTab>
       setState(() {
         _previewRoute = preview;
         _activeRoute = preview.route;
+        _routeRevision++;
         _cumLen = _buildCumulativeLengths(preview.route.polyline);
       });
-      _fitRouteBounds(preview.route.polyline);
+      _mapController.fitRoute();
       _showSnack(
         '🗺️ Ước tính: ~${preview.estimatedDurationMinutes} phút • ${preview.distanceKm.toStringAsFixed(2)} km — bấm Bắt đầu để xuất phát!',
       );
@@ -292,7 +434,7 @@ class _DriverMapTabState extends State<DriverMapTab>
     }
   }
 
-  // ================= GIAI ĐOẠN 2: BẮT ĐẦU GIAO HÀNG & KÍCH HOẠT LIVE ETA (EMA) =================
+  // ================= GIAI ĐOẠN 2: BẮT ĐẦU GIAO HÀNG & KÍCH HOẠT LIVE ETA =================
   Future<void> _startDeliveryFromDepot() async {
     setState(() {
       _isBusy = true;
@@ -304,6 +446,7 @@ class _DriverMapTabState extends State<DriverMapTab>
         driverId: _driverId,
         depotLat: widget.depotLat,
         depotLng: widget.depotLng,
+        depotAddress: widget.depotLabel,
       );
       await widget.onBoardNeedRefresh();
       if (!mounted) return;
@@ -311,8 +454,10 @@ class _DriverMapTabState extends State<DriverMapTab>
       final tripId = widget.member?.activeTripId;
       setState(() {
         _previewRoute = null;
+        _loadedTripId = tripId;
         if (route != null) {
           _activeRoute = route;
+          _routeRevision++;
           _cumLen = _buildCumulativeLengths(route.polyline);
         }
         _speedMultiplier = 1;
@@ -350,7 +495,7 @@ class _DriverMapTabState extends State<DriverMapTab>
   Future<void> _startRealGpsTracking(int tripId) async {
     _stopRouteSimulation();
     if (!await _ensureLocationPermission()) {
-      setState(() => _useRealGpsMode = false);
+      if (mounted) setState(() => _useRealGpsMode = false);
       return;
     }
 
@@ -441,6 +586,15 @@ class _DriverMapTabState extends State<DriverMapTab>
       final pts = _activeRoute?.polyline ?? const <RoutePoint>[];
       if (pts.length < 2 || _simIdx >= pts.length - 1) {
         _stopRouteSimulation();
+        // Gửi nốt tọa độ cuối cùng tại điểm đích để Backend & Web chốt đúng 0 m (100%)
+        if (pts.isNotEmpty) {
+          await _pushGpsPingToBackend(
+            tripId: tripId,
+            lat: pts.last.lat,
+            lng: pts.last.lng,
+            speedKmh: 0.0,
+          );
+        }
         final dest = _liveUpdate?.nextStopName ??
             widget.member?.destinationBranchName ??
             'Chi nhánh cà phê';
@@ -473,7 +627,6 @@ class _DriverMapTabState extends State<DriverMapTab>
         return;
       }
 
-      // Tính tốc độ xe tải đô thị VN + tương tác với dòng xe con chậm phía trước
       final segLenCur = math.max(0.5, _haversineMeters(a.lat, a.lng, b.lat, b.lng));
       final truckDistM = (_simIdx < _cumLen.length ? _cumLen[_simIdx] : 0.0) +
           segLenCur * _simSubProgress;
@@ -541,28 +694,36 @@ class _DriverMapTabState extends State<DriverMapTab>
     required double speedKmh,
     double accuracyM = 8.0,
   }) async {
-    // Ưu tiên đẩy trực tiếp qua SignalR; nếu SignalR tạm mất sóng 3G thì tự gọi HTTP và cập nhật UI ngay!
-    final sentViaHub = await widget.signalR.sendGpsUpdate(
+    final roundedLat = double.parse(lat.toStringAsFixed(6));
+    final roundedLng = double.parse(lng.toStringAsFixed(6));
+
+    // Ưu tiên đẩy trực tiếp qua SignalR và dùng ngay kết quả trả về; nếu SignalR tạm đứt mạng 3G thì tự gọi HTTP!
+    final hubResult = await widget.signalR.sendGpsUpdate(
       tripId: tripId,
-      lat: double.parse(lat.toStringAsFixed(6)),
-      lng: double.parse(lng.toStringAsFixed(6)),
+      lat: roundedLat,
+      lng: roundedLng,
       currentSpeedKmh: speedKmh,
       accuracyM: accuracyM,
     );
 
-    if (!sentViaHub) {
-      try {
-        final update = await FleetApiService.sendLiveGpsPing(
-          tripId: tripId,
-          lat: double.parse(lat.toStringAsFixed(6)),
-          lng: double.parse(lng.toStringAsFixed(6)),
-          currentSpeedKmh: speedKmh,
-          accuracyM: accuracyM,
-        );
-        if (mounted) _applyLiveUpdate(update);
-      } catch (_) {
-        // ignore transient 3G hiccup
+    if (hubResult.sent) {
+      if (hubResult.update != null && mounted) {
+        _applyLiveUpdate(hubResult.update!);
       }
+      return;
+    }
+
+    try {
+      final update = await FleetApiService.sendLiveGpsPing(
+        tripId: tripId,
+        lat: roundedLat,
+        lng: roundedLng,
+        currentSpeedKmh: speedKmh,
+        accuracyM: accuracyM,
+      );
+      if (mounted) _applyLiveUpdate(update);
+    } catch (_) {
+      // ignore transient 3G hiccup
     }
   }
 
@@ -577,10 +738,11 @@ class _DriverMapTabState extends State<DriverMapTab>
       _currentTruckPos = LatLng(u.lat, u.lng);
       if (u.wasRerouted && u.updatedRoute != null) {
         _activeRoute = u.updatedRoute;
+        _routeRevision++;
         _cumLen = _buildCumulativeLengths(u.updatedRoute!.polyline);
         _simIdx = 0;
         _simSubProgress = 0.0;
-        _rebuildAmbientCars();
+        if (!_useRealGpsMode) _rebuildAmbientCars();
       }
     });
 
@@ -599,12 +761,13 @@ class _DriverMapTabState extends State<DriverMapTab>
     );
   }
 
-  // ================= XE CON LƯU THÔNG & ÙN TẮC TRÊN TUYẾN =================
+  // ================= XE CON LƯU THÔNG & ÙN TẮC TRÊN TUYẾN (CHẾ ĐỘ CHẠY TUYẾN) =================
   void _rebuildAmbientCars() {
     _carTimer?.cancel();
     _carTimer = null;
     _ambientCars.clear();
 
+    if (_useRealGpsMode) return;
     final pts = _activeRoute?.polyline ?? const <RoutePoint>[];
     if (!_showAmbientCars || pts.length < 2 || _cumLen.isEmpty) return;
 
@@ -644,7 +807,9 @@ class _DriverMapTabState extends State<DriverMapTab>
 
     _lastCarTick = DateTime.now();
     _carTimer = Timer.periodic(const Duration(milliseconds: 280), (_) {
-      if (!mounted || !_showAmbientCars || _cumLen.isEmpty) return;
+      if (!mounted || !_showAmbientCars || _useRealGpsMode || _cumLen.isEmpty) {
+        return;
+      }
       final now = DateTime.now();
       final realDt =
           (now.difference(_lastCarTick).inMilliseconds / 1000.0).clamp(0.05, 10.0);
@@ -664,7 +829,7 @@ class _DriverMapTabState extends State<DriverMapTab>
   }
 
   double? _findSlowestCarAhead(double truckDistM) {
-    if (!_showAmbientCars) return null;
+    if (!_showAmbientCars || _useRealGpsMode) return null;
     double? slowest;
     for (final car in _ambientCars) {
       if (car.dir != 1) continue;
@@ -695,6 +860,7 @@ class _DriverMapTabState extends State<DriverMapTab>
         if (mounted) {
           setState(() {
             _activeRoute = fresh;
+            _routeRevision++;
             _cumLen = _buildCumulativeLengths(fresh.polyline);
             _simIdx = math.min(_simIdx, math.max(0, fresh.polyline.length - 2));
           });
@@ -717,7 +883,12 @@ class _DriverMapTabState extends State<DriverMapTab>
         setState(() => _isJamAhead = next);
         _rebuildAmbientCars();
         final fresh = await FleetApiService.getCachedTripRoute(tripId);
-        if (mounted) setState(() => _activeRoute = fresh);
+        if (mounted) {
+          setState(() {
+            _activeRoute = fresh;
+            _routeRevision++;
+          });
+        }
       }
     } catch (e) {
       _showSnack('Không đổi được trạng thái ùn tắc: $e', isWarn: true);
@@ -728,11 +899,14 @@ class _DriverMapTabState extends State<DriverMapTab>
     _stopAllTrackers();
     await DeliveryNotificationService.instance.cancelProgressNotification();
     setState(() {
+      _loadedTripId = null;
       _activeRoute = null;
+      _routeRevision++;
       _previewRoute = null;
       _liveUpdate = null;
       _isJamAhead = false;
       _isPaused = false;
+      _followTruck = false;
       _pinDestinationMode = false;
       _currentTruckPos = LatLng(widget.depotLat, widget.depotLng);
     });
@@ -740,14 +914,14 @@ class _DriverMapTabState extends State<DriverMapTab>
     try {
       await FleetApiService.resetDriverTripToDepot(_driverId);
       await widget.onBoardNeedRefresh();
-      _mapController.move(LatLng(widget.depotLat, widget.depotLng), 15);
+      _mapController.moveTo(widget.depotLat, widget.depotLng, zoom: 15);
       _showSnack('↺ Đã đưa xe về Kho & xóa sạch lộ trình cũ!');
     } catch (e) {
       _showSnack('Lỗi đưa xe về Kho: $e', isError: true);
     }
   }
 
-  // ================= HÌNH HỌC & RENDER =================
+  // ================= HÌNH HỌC & DỮ LIỆU RENDER =================
   List<double> _buildCumulativeLengths(List<RoutePoint> pts) {
     final cum = <double>[0.0];
     for (var i = 0; i < pts.length - 1; i++) {
@@ -803,13 +977,74 @@ class _DriverMapTabState extends State<DriverMapTab>
     return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
   }
 
-  void _fitRouteBounds(List<RoutePoint> pts) {
-    if (pts.length < 2) return;
-    final bounds = LatLngBounds.fromPoints(
-      pts.map((p) => LatLng(p.lat, p.lng)).toList(),
-    );
-    _mapController.fitCamera(
-      CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(48)),
+  String get _currentMapStyleShortLabel {
+    for (final s in kMobileMapStyles) {
+      if (s.id == _mapStyleId) return s.label;
+    }
+    return '🎨 OSM Hiện đại';
+  }
+
+  void _showMapStyleSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Chọn giao diện bản đồ (đồng bộ Web)',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ...kMobileMapStyles.map((item) {
+                  final selected = item.id == _mapStyleId;
+                  return ListTile(
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    tileColor: selected ? const Color(0xFFE6F7F4) : null,
+                    title: Text(
+                      item.label,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: selected
+                            ? const Color(0xFF00796B)
+                            : const Color(0xFF0F172A),
+                      ),
+                    ),
+                    subtitle: Text(
+                      item.subtitle,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    trailing: selected
+                        ? const Icon(Icons.check_circle, color: Color(0xFF00A88F))
+                        : null,
+                    onTap: () {
+                      setState(() => _mapStyleId = item.id);
+                      Navigator.of(ctx).pop();
+                    },
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -830,211 +1065,60 @@ class _DriverMapTabState extends State<DriverMapTab>
       );
   }
 
-  List<Polyline> _buildOwnRoutePolylines() {
-    final route = _activeRoute;
-    if (route == null || route.polyline.length < 2) return const [];
-
-    final pts = route.polyline;
-    final polylines = <Polyline>[
-      // Lớp viền trắng nổi khối giống Google Maps / Xanh SM
-      Polyline(
-        points: pts.map((p) => LatLng(p.lat, p.lng)).toList(),
-        strokeWidth: 9.5,
-        color: Colors.white.withValues(alpha: 0.92),
-      ),
-    ];
-
-    final segs = route.trafficSegments.isNotEmpty
-        ? route.trafficSegments
-        : [
-            RouteTrafficSegment(
-              fromIndex: 0,
-              toIndex: pts.length - 1,
-              trafficLevel: 'GREEN',
-            ),
-          ];
-
-    for (final seg in segs) {
-      final start = seg.fromIndex.clamp(0, pts.length - 1);
-      final end = seg.toIndex.clamp(start, pts.length - 1);
-      if (end <= start) continue;
-
-      final color = seg.trafficLevel == 'RED'
-          ? const Color(0xFFEF4444)
-          : seg.trafficLevel == 'ORANGE'
-              ? const Color(0xFFF59E0B)
-              : const Color(0xFF00B894);
-
-      polylines.add(
-        Polyline(
-          points: pts
-              .sublist(start, end + 1)
-              .map((p) => LatLng(p.lat, p.lng))
-              .toList(),
-          strokeWidth: seg.trafficLevel == 'RED' ? 6.5 : 5.8,
-          color: color,
-        ),
-      );
-    }
-
-    return polylines;
-  }
-
-  List<Marker> _buildMarkers() {
-    final markers = <Marker>[];
+  List<MapStopPinData> _buildStopPins() {
+    final stops = <MapStopPinData>[];
     final me = widget.member;
     final isRunning = me?.isInTransit == true;
 
-    // 1. Marker Kho
-    markers.add(
-      Marker(
-        point: LatLng(widget.depotLat, widget.depotLng),
-        width: 92,
-        height: 44,
-        alignment: Alignment.topCenter,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: Colors.white, width: 2),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x44000000), blurRadius: 8),
-                ],
-              ),
-              child: const Text(
-                '🏭 Kho',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            const Icon(Icons.arrow_drop_down, size: 16, color: Color(0xFF0F172A)),
-          ],
-        ),
-      ),
-    );
-
-    // 2. Chấm đích của chính tài xế này (Preview hoặc Đơn hàng thật)
     if (_previewRoute != null && !isRunning) {
-      markers.add(
-        Marker(
-          point: LatLng(
-            _previewRoute!.destinationLat,
-            _previewRoute!.destinationLng,
-          ),
-          width: 32,
-          height: 32,
-          child: _stopPin('1', false),
+      stops.add(
+        MapStopPinData(
+          lat: _previewRoute!.destinationLat,
+          lng: _previewRoute!.destinationLng,
+          label: '1',
+          done: false,
+          title: _previewRoute!.destinationLabel,
+          address:
+              'Ước tính ~${_previewRoute!.estimatedDurationMinutes}p • ${_previewRoute!.distanceKm.toStringAsFixed(2)} km',
         ),
       );
     } else if (me != null && isRunning) {
       for (var i = 0; i < me.orders.length; i++) {
         final o = me.orders[i];
-        markers.add(
-          Marker(
-            point: LatLng(o.deliveryLat, o.deliveryLng),
-            width: 32,
-            height: 32,
-            child: _stopPin(
-              o.isDelivered ? '✓' : '${o.stopSequence ?? (i + 1)}',
-              o.isDelivered,
-            ),
+        stops.add(
+          MapStopPinData(
+            lat: o.deliveryLat,
+            lng: o.deliveryLng,
+            label: o.isDelivered ? '✓' : '${o.stopSequence ?? (i + 1)}',
+            done: o.isDelivered,
+            title: '${o.customerName} (${o.orderCode})',
+            address: o.deliveryAddress,
           ),
         );
       }
     }
-
-    // 3. Xe con lưu thông / ùn tắc trên tuyến (chỉ khi ở chế độ mô phỏng hoặc có tuyến)
-    final pts = _activeRoute?.polyline ?? const <RoutePoint>[];
-    if (_showAmbientCars && pts.length >= 2 && _cumLen.isNotEmpty) {
-      for (final car in _ambientCars) {
-        final pos = _samplePoint(
-          pts,
-          car.distM,
-          laneOffsetM: car.dir < 0 ? 5.5 : 0,
-        );
-        markers.add(
-          Marker(
-            point: pos,
-            width: 24,
-            height: 24,
-            child: Container(
-              decoration: BoxDecoration(
-                color: car.isJamCar ? const Color(0xFFFEF2F2) : Colors.white,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: car.isJamCar
-                      ? const Color(0xFFEF4444)
-                      : car.currentSpeedKmh <= 16
-                          ? const Color(0xFFF59E0B)
-                          : const Color(0xFF64748B),
-                  width: 2,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: Text(car.emoji, style: const TextStyle(fontSize: 12)),
-            ),
-          ),
-        );
-      }
-    }
-
-    // 4. Vị trí xe tải của chính tài xế này khi đang chạy
-    if (isRunning && _currentTruckPos != null) {
-      markers.add(
-        Marker(
-          point: _currentTruckPos!,
-          width: 44,
-          height: 44,
-          child: Container(
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF00C4A7), Color(0xFF00796B)],
-              ),
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white, width: 3),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x5500A88F),
-                  blurRadius: 12,
-                  spreadRadius: 3,
-                ),
-              ],
-            ),
-            alignment: Alignment.center,
-            child: const Text('🚚', style: TextStyle(fontSize: 19)),
-          ),
-        ),
-      );
-    }
-
-    return markers;
+    return stops;
   }
 
-  Widget _stopPin(String label, bool done) {
-    return Container(
-      decoration: BoxDecoration(
-        color: done ? const Color(0xFF10B981) : const Color(0xFFB45309),
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.white, width: 2.5),
-        boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 6)],
-      ),
-      alignment: Alignment.center,
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 12,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-    );
+  List<MapAmbientCarData> _buildAmbientCarPins() {
+    if (_useRealGpsMode) return const [];
+    final pts = _activeRoute?.polyline ?? const <RoutePoint>[];
+    if (!_showAmbientCars || pts.length < 2 || _cumLen.isEmpty) return const [];
+
+    return _ambientCars.map((car) {
+      final pos = _samplePoint(
+        pts,
+        car.distM,
+        laneOffsetM: car.dir < 0 ? 5.5 : 0,
+      );
+      return MapAmbientCarData(
+        lat: pos.latitude,
+        lng: pos.longitude,
+        emoji: car.emoji,
+        isJam: car.isJamCar,
+        isSlow: car.currentSpeedKmh <= 16,
+      );
+    }).toList();
   }
 
   @override
@@ -1046,49 +1130,43 @@ class _DriverMapTabState extends State<DriverMapTab>
 
     return Column(
       children: [
-        // 1. BANNER LIVE ETA GỌN KIỂU XANH SM (KHÔNG có thanh tiến trình trong app — thanh tiến trình nằm ở thông báo Android!)
+        // 1. BANNER LIVE ETA GỌN KIỂU XANH SM (y chang Web, KHÔNG có thanh tiến trình trong app — thanh tiến trình ở thông báo Android!)
         _buildTopEtaBanner(me, isRunning, live),
 
-        // 2. KHUNG BẢN ĐỒ OSM + LỚP LƯU LƯỢNG THẬT TOMTOM + ĐIỀU KHIỂN NỔI
+        // 2. KHUNG BẢN ĐỒ OSM HIỆN ĐẠI + LỚP LƯU LƯỢNG THẬT TOMTOM + ĐIỀU KHIỂN NỔI
         Expanded(
           child: Stack(
             children: [
-              FlutterMap(
-                mapController: _mapController,
-                options: MapOptions(
-                  initialCenter: LatLng(widget.depotLat, widget.depotLng),
-                  initialZoom: 15,
-                  minZoom: 5,
-                  maxZoom: 19,
-                  onTap: (_, latLng) {
-                    if (_pinDestinationMode) {
-                      setState(() => _pinDestinationMode = false);
-                      _loadPreviewRoute(
-                        destLat: double.parse(latLng.latitude.toStringAsFixed(6)),
-                        destLng: double.parse(latLng.longitude.toStringAsFixed(6)),
-                      );
-                    }
-                  },
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.example.flutter_quanlychuyenxe',
-                  ),
-                  if (_tomtomTrafficAvailable && _showTomTomTraffic)
-                    Opacity(
-                      opacity: 0.82,
-                      child: TileLayer(
-                        urlTemplate:
-                            '${ApiConfig.baseUrl}/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=$_trafficTileVersion',
-                        tileSize: 512,
-                        zoomOffset: -1.0,
-                        maxZoom: 20.0,
-                      ),
-                    ),
-                  PolylineLayer(polylines: _buildOwnRoutePolylines()),
-                  MarkerLayer(markers: _buildMarkers()),
-                ],
+              OsmLiveMapView(
+                controller: _mapController,
+                isVisible: widget.isVisible,
+                depotLat: widget.depotLat,
+                depotLng: widget.depotLng,
+                depotLabel: widget.depotLabel,
+                mapStyleId: _mapStyleId,
+                showTomTomTraffic: _tomtomTrafficAvailable && _showTomTomTraffic,
+                trafficTileVersion: _trafficTileVersion,
+                pinDestinationMode: _pinDestinationMode,
+                followTruck: _followTruck,
+                activeRoute: _activeRoute,
+                routeKey: 'r_$_routeRevision',
+                stops: _buildStopPins(),
+                truckPos: isRunning ? _currentTruckPos : null,
+                ambientCars: _buildAmbientCarPins(),
+                onFollowTruckChanged: (v) {
+                  if (mounted && _followTruck != v) {
+                    setState(() => _followTruck = v);
+                  }
+                },
+                onMapTap: (latLng) {
+                  if (_pinDestinationMode) {
+                    setState(() => _pinDestinationMode = false);
+                    _loadPreviewRoute(
+                      destLat: double.parse(latLng.latitude.toStringAsFixed(6)),
+                      destLng: double.parse(latLng.longitude.toStringAsFixed(6)),
+                    );
+                  }
+                },
               ),
 
               // Chỉ báo đang tải lộ trình
@@ -1135,7 +1213,46 @@ class _DriverMapTabState extends State<DriverMapTab>
                   ),
                 ),
 
-              // Hàng nút nhanh nổi góc trên bên phải bản đồ
+              // Nút căn camera góc trên bên trái (Toàn tuyến & Theo xe — đồng bộ Web)
+              Positioned(
+                top: 10,
+                left: 10,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (_activeRoute != null)
+                      _mapActionChip(
+                        icon: Icons.fit_screen_outlined,
+                        label: 'Toàn tuyến',
+                        onTap: () {
+                          setState(() => _followTruck = false);
+                          _mapController.fitRoute();
+                        },
+                      ),
+                    if (isRunning && _currentTruckPos != null) ...[
+                      const SizedBox(height: 6),
+                      _mapActionChip(
+                        icon: Icons.local_shipping_outlined,
+                        label: _followTruck ? 'Đang theo xe' : 'Theo xe',
+                        active: _followTruck,
+                        onTap: () {
+                          final next = !_followTruck;
+                          setState(() => _followTruck = next);
+                          if (next && _currentTruckPos != null) {
+                            _mapController.moveTo(
+                              _currentTruckPos!.latitude,
+                              _currentTruckPos!.longitude,
+                              zoom: 16.5,
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              // Hàng nút nhanh nổi góc trên bên phải bản đồ (y chang thanh công cụ trên Web)
               Positioned(
                 top: 10,
                 right: 10,
@@ -1143,9 +1260,21 @@ class _DriverMapTabState extends State<DriverMapTab>
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     _mapActionChip(
+                      icon: Icons.layers_outlined,
+                      label: '$_currentMapStyleShortLabel ▾',
+                      onTap: _showMapStyleSheet,
+                    ),
+                    const SizedBox(height: 6),
+                    _mapActionChip(
                       icon: Icons.my_location,
                       label: 'Vị trí tôi',
                       onTap: _useMyCurrentGpsAsDepot,
+                    ),
+                    const SizedBox(height: 6),
+                    _mapActionChip(
+                      icon: Icons.search,
+                      label: 'Tìm Kho',
+                      onTap: _openSearchDepotDialog,
                     ),
                     const SizedBox(height: 6),
                     _mapActionChip(
@@ -1179,7 +1308,7 @@ class _DriverMapTabState extends State<DriverMapTab>
                 ),
               ),
 
-              // Thanh chọn chế độ chạy (GPS Thật 3G <-> Chạy tuyến 1x/10x/20x) nổi dưới đáy bản đồ
+              // Thanh chọn chế độ chạy + chú giải giao thông nổi dưới đáy bản đồ
               Positioned(
                 left: 10,
                 right: 10,
@@ -1207,9 +1336,10 @@ class _DriverMapTabState extends State<DriverMapTab>
       final eta = formatVnHourMinute(live.broadcastEtaUtc);
       final dist = formatRemainingMeters(live.remainingDistanceMeters);
       headline = 'Đến lúc $eta • Còn ${live.estimatedRemainingMinutes}p • $dist';
-      final speedNow = _useRealGpsMode ? _lastRealGpsSpeedKmh : live.rawSpeedKmh;
+      final speedNow = _useRealGpsMode ? _lastRealGpsSpeedKmh : live.smoothedSpeedKmh;
+      final updatedAt = formatVnHourMinuteSecond(live.timestampUtc);
       subLine =
-          'EMA: ${live.smoothedSpeedKmh.toStringAsFixed(1)} km/h (Thực: ${speedNow.toStringAsFixed(0)} km/h) • ${_useRealGpsMode ? "📡 GPS Thật 3G" : "⏱️ ${_speedMultiplier}x"}';
+          'Vận tốc hiện tại: ${speedNow.toStringAsFixed(1)} km/h • Cập nhật lúc $updatedAt • ${_useRealGpsMode ? "📡 GPS Thật 3G" : "⏱️ ${_speedMultiplier}x"}';
       if (live.trafficLevel == 'RED') {
         badgeText = 'Kẹt nặng';
         badgeColor = const Color(0xFFEF4444);
@@ -1224,14 +1354,17 @@ class _DriverMapTabState extends State<DriverMapTab>
       final pv = _previewRoute!;
       headline =
           'Ước tính: ~${pv.estimatedDurationMinutes}p • ${pv.distanceKm.toStringAsFixed(2)} km (Đến ${formatVnHourMinute(pv.estimatedArrivalUtc)})';
-      subLine = 'Đích: ${pv.destinationLabel} • Chờ bấm Bắt đầu giao hàng';
+      subLine = 'Đích: ${pv.destinationLabel} • Bấm Bắt đầu giao hàng để xuất phát';
     } else {
       final pending = me?.pendingOrderCount ?? 0;
       headline = pending > 0
           ? 'Có $pending đơn chờ giao (${me?.destinationBranchName ?? "Chi nhánh"})'
           : 'Đang chờ đơn hàng tại Kho';
-      subLine = 'Bấm Ước tính tuyến hoặc Bắt đầu giao hàng để kích hoạt Live ETA';
+      subLine = 'Bấm Ước tính tuyến, Ghim điểm hoặc Bắt đầu giao hàng';
     }
+
+    final canStart = !isRunning &&
+        ((me?.pendingOrderCount ?? 0) > 0 || _previewRoute != null);
 
     return Container(
       width: double.infinity,
@@ -1300,7 +1433,7 @@ class _DriverMapTabState extends State<DriverMapTab>
               ),
             ),
           ],
-          if (!isRunning && (me?.pendingOrderCount ?? 0) > 0) ...[
+          if (canStart) ...[
             const SizedBox(height: 8),
             Row(
               children: [
@@ -1344,7 +1477,7 @@ class _DriverMapTabState extends State<DriverMapTab>
     final tripId = widget.member?.activeTripId;
 
     return Container(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(14),
@@ -1355,6 +1488,19 @@ class _DriverMapTabState extends State<DriverMapTab>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          // Chú giải màu lưu lượng giao thông gọn gàng y chang thanh chú giải đáy bản đồ Web
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _legendDot(const Color(0xFF00B894), 'Thông thoáng'),
+              const SizedBox(width: 12),
+              _legendDot(const Color(0xFFF59E0B), 'Hơi đông'),
+              const SizedBox(width: 12),
+              _legendDot(const Color(0xFFEF4444), 'Kẹt nặng'),
+            ],
+          ),
+          const SizedBox(height: 7),
+
           // Dòng 1: Công tắc chọn GPS Thật 3G (chạy xe máy ngoài đường) <-> Chạy tuyến 1x/10x/20x
           Row(
             children: [
@@ -1412,7 +1558,10 @@ class _DriverMapTabState extends State<DriverMapTab>
               children: [
                 for (final m in [1, 10, 20])
                   ChoiceChip(
-                    label: Text('${m}x', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                    label: Text(
+                      '${m}x',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
                     selected: _speedMultiplier == m,
                     onSelected: (_) => setState(() => _speedMultiplier = m),
                     visualDensity: VisualDensity.compact,
@@ -1431,7 +1580,10 @@ class _DriverMapTabState extends State<DriverMapTab>
                     visualDensity: VisualDensity.compact,
                   ),
                   icon: Icon(_isPaused ? Icons.play_arrow : Icons.pause, size: 16),
-                  label: Text(_isPaused ? 'Tiếp tục' : 'Tạm dừng', style: const TextStyle(fontSize: 12)),
+                  label: Text(
+                    _isPaused ? 'Tiếp tục' : 'Tạm dừng',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
                 ActionChip(
                   avatar: Icon(
@@ -1464,6 +1616,31 @@ class _DriverMapTabState extends State<DriverMapTab>
           ],
         ],
       ),
+    );
+  }
+
+  Widget _legendDot(Color color, String label) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 10,
+          height: 4,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF475569),
+          ),
+        ),
+      ],
     );
   }
 

@@ -26,6 +26,14 @@
       -webkit-tap-highlight-color: transparent;
     }
 
+    .leaflet-gl-layer,
+    .maplibregl-map,
+    .maplibregl-canvas-container,
+    .maplibregl-canvas {
+      width: 100% !important;
+      height: 100% !important;
+    }
+
     #map.map-osm-enhanced .leaflet-tile-pane {
       filter: saturate(1.12) contrast(1.03) brightness(1.01);
     }
@@ -148,6 +156,7 @@
 <body>
   <div id="map"></div>
 
+  <script>/*__CAFEFLEET_INIT_SCRIPT__*/</script>
   <script>
     (function loadScriptsWithFallback() {
       function loadScript(primary, fallback) {
@@ -194,11 +203,12 @@
         return;
       }
 
-      const qs = new URLSearchParams(window.location.search);
-      const initLat = parseFloat(qs.get("lat")) || 10.8018;
-      const initLng = parseFloat(qs.get("lng")) || 106.7147;
-      const initZoom = parseFloat(qs.get("zoom")) || 15;
-      const initStyle = qs.get("style") || "osm_liberty";
+      const cfg = window.__CAFEFLEET_INIT__ || {};
+      const apiBase = String(cfg.apiBaseUrl || "").replace(/\/+$/, "");
+      const initLat = typeof cfg.lat === "number" ? cfg.lat : 10.8018;
+      const initLng = typeof cfg.lng === "number" ? cfg.lng : 106.7147;
+      const initZoom = typeof cfg.zoom === "number" ? cfg.zoom : 15;
+      const initStyle = cfg.style || "osm_liberty";
 
       const mapEl = document.getElementById("map");
       const map = L.map("map", {
@@ -214,8 +224,8 @@
         trafficPane.style.pointerEvents = "none";
       }
 
-      // Proxy qua Backend ASP.NET Core MVC (không bao giờ bị OSM chặn 403 trên điện thoại!)
-      const osmStandardLayer = L.tileLayer("/api/map-proxy/osm/standard/{z}/{x}/{y}.png", {
+      // Gọi đúng REST API proxy từ Backend ASP.NET Core MVC (tách biệt hoàn toàn FE ↔ BE)
+      const osmStandardLayer = L.tileLayer(`${apiBase}/api/map-proxy/osm/standard/{z}/{x}/{y}.png`, {
         maxZoom: 19,
         keepBuffer: 4,
         updateWhenIdle: false,
@@ -237,7 +247,7 @@
       let trafficLayer = buildTrafficLayer(trafficTileVersion);
 
       function buildTrafficLayer(ver) {
-        return L.tileLayer(`/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=${ver}`, {
+        return L.tileLayer(`${apiBase}/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=${ver}`, {
           pane: "trafficOverlayPane",
           tileSize: 512,
           zoomOffset: -1,
@@ -363,13 +373,20 @@
                   vectorLoadWatchdog = null;
                 }
                 enhanceVectorPoiVisibility(glMap);
+                map.invalidateSize({ animate: false });
+                glMap.resize?.();
+                glMap.triggerRepaint?.();
+                setTimeout(() => {
+                  map.invalidateSize({ animate: false });
+                  glMap.resize?.();
+                  glMap.triggerRepaint?.();
+                }, 250);
               };
               glMap.once("style.load", onLoaded);
               if (glMap.isStyleLoaded?.()) {
                 onLoaded();
               }
 
-              // Tự động dự phòng sang OSM Chi tiết VN nếu mạng điện thoại chặn OpenFreeMap quá 7 giây
               vectorLoadWatchdog = setTimeout(() => {
                 if (!styleLoaded && currentStyleId === target.id) {
                   fallbackToReliableRaster();
@@ -390,7 +407,6 @@
             activeBaseLayer = target.layer;
           }
         } else {
-          // Dự phòng thêm: nếu OSM proxy gặp lỗi (VD Backend chưa khởi động lại), tự chuyển Esri
           let tileErr = 0;
           if (target.id === "osm_full_poi") {
             target.layer.off("tileerror");
@@ -550,7 +566,6 @@
         const dLng = targetLng - from.lng;
         if (Math.abs(dLat) < 1e-6 && Math.abs(dLng) < 1e-6) return;
 
-        // Nếu nhảy quá xa (> ~2km) thì di chuyển ngay không cần lướt
         if (Math.abs(dLat) > 0.02 || Math.abs(dLng) > 0.02) {
           truckMarker.setLatLng([targetLat, targetLng]);
           return;
@@ -682,7 +697,9 @@
         },
         resize() {
           map.invalidateSize({ animate: false });
-          activeBaseLayer?.getMaplibreMap?.()?.resize();
+          const glMap = activeBaseLayer?.getMaplibreMap?.();
+          glMap?.resize?.();
+          glMap?.triggerRepaint?.();
         }
       };
 

@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-/// Quản lý địa chỉ Backend ASP.NET Core (hỗ trợ Emulator, Web/Desktop và link Conveyor / LAN trên điện thoại thật).
+/// Quản lý địa chỉ Backend ASP.NET Core (hỗ trợ Emulator, Web/Desktop, LAN, Conveyor và Cloud HTTPS trên điện thoại thật).
 class ApiConfig {
   ApiConfig._();
 
@@ -10,6 +10,11 @@ class ApiConfig {
 
   static void setBaseUrl(String rawUrl) {
     var cleaned = rawUrl.trim();
+    if (cleaned.isEmpty) return;
+
+    if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) {
+      cleaned = 'http://$cleaned';
+    }
     while (cleaned.endsWith('/')) {
       cleaned = cleaned.substring(0, cleaned.length - 1);
     }

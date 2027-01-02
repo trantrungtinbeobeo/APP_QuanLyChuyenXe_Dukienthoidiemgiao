@@ -43,9 +43,17 @@ class FleetApiService {
           throw FleetApiException('Phương thức HTTP không hỗ trợ: $method');
       }
 
-      final decoded = response.body.isNotEmpty
-          ? jsonDecode(response.body) as Map<String, dynamic>
-          : <String, dynamic>{};
+      Map<String, dynamic> decoded = <String, dynamic>{};
+      if (response.body.isNotEmpty) {
+        try {
+          final parsed = jsonDecode(response.body);
+          if (parsed is Map<String, dynamic>) {
+            decoded = parsed;
+          }
+        } catch (_) {
+          // Phản hồi lỗi dạng HTML/text thuần
+        }
+      }
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return decoded;
@@ -83,6 +91,13 @@ class FleetApiService {
     } catch (_) {
       return DateTime.now().millisecondsSinceEpoch;
     }
+  }
+
+  static Future<AddressSearchResult> searchVietnamAddress(String query) async {
+    final encoded = Uri.encodeQueryComponent(query.trim());
+    final res = await _request('GET', '/api/map-proxy/search?q=$encoded');
+    final data = (res['data'] as Map<String, dynamic>?) ?? const {};
+    return AddressSearchResult.fromJson(data);
   }
 
   static Future<FleetBoardSnapshot> getFleetSnapshot({
@@ -214,6 +229,7 @@ class FleetApiService {
     String? branchCode,
     String? cargoDescription,
     double? cargoWeightKg,
+    String? scannedBy,
   }) async {
     final res = await _request(
       'POST',
@@ -226,6 +242,7 @@ class FleetApiService {
           'cargoDescription': cargoDescription,
         if (cargoWeightKg != null && cargoWeightKg > 0)
           'cargoWeightKg': cargoWeightKg,
+        if (scannedBy != null && scannedBy.isNotEmpty) 'scannedBy': scannedBy,
       },
     );
     final data = (res['data'] as Map<String, dynamic>?) ?? const {};

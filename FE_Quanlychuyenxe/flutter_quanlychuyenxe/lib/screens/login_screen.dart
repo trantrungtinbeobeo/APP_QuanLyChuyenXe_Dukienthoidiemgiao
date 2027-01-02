@@ -373,12 +373,14 @@ class _LoginScreenState extends State<LoginScreen> {
                                 children: [
                                   Icon(Icons.bolt, size: 18, color: Color(0xFF008571)),
                                   SizedBox(width: 6),
-                                  Text(
-                                    'Chọn nhanh tài khoản Demo (MK: 123456)',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFF0F172A),
+                                  Expanded(
+                                    child: Text(
+                                      'Chọn nhanh tài khoản (MK: 123456)',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFF0F172A),
+                                      ),
                                     ),
                                   ),
                                 ],

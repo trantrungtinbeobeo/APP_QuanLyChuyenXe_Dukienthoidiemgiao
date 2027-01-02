@@ -1246,52 +1246,40 @@ out center 140;`;
     return { lat, lng, roadName: "" };
   }
 
-  function watchBestPositionPromise(maxWaitMs = 4500) {
+  function getFastBrowserPositionPromise(timeoutMs = 3000) {
     return new Promise((resolve, reject) => {
       if (!navigator.geolocation) {
         reject(new Error("UNSUPPORTED"));
         return;
       }
 
-      let bestPos = null;
       let settled = false;
-      let watchId = null;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject({ code: 3 });
+        }
+      }, timeoutMs + 200);
 
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-        if (bestPos) resolve(bestPos);
-        else reject({ code: 3 });
-      };
-
-      const timer = setTimeout(finish, maxWaitMs);
-
-      watchId = navigator.geolocation.watchPosition(
+      // Dùng enableHighAccuracy: false + maximumAge: 60000 để Laptop Windows / Edge / Chrome
+      // trả vị trí cực nhanh (< 0.5s - 3s) thay vì treo chờ chip GPS vệ tinh!
+      navigator.geolocation.getCurrentPosition(
         (pos) => {
-          if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
-            bestPos = pos;
-          }
-          // Nếu đạt độ chính xác tốt (<= 60m) thì chốt ngay không cần chờ thêm
-          if (pos.coords.accuracy <= 60) {
-            clearTimeout(timer);
-            finish();
-          }
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(pos);
         },
         (err) => {
-          if (!bestPos) {
-            clearTimeout(timer);
-            if (!settled) {
-              settled = true;
-              if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-              reject(err);
-            }
-          }
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
         },
         {
-          enableHighAccuracy: true,
-          timeout: maxWaitMs,
-          maximumAge: 0
+          enableHighAccuracy: false,
+          timeout: timeoutMs,
+          maximumAge: 60_000
         }
       );
     });
@@ -1302,24 +1290,19 @@ out center 140;`;
     el.btnUseMyLocation.textContent = "⏳ Đang định vị...";
 
     try {
-      const pos = await watchBestPositionPromise(4500);
+      const pos = await getFastBrowserPositionPromise(3000);
       const accuracyM = Math.round(pos.coords.accuracy || 0);
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const label = accuracyM > 0 ? `Vị trí hiện tại (±${accuracyM}m)` : "Vị trí hiện tại";
 
-      // Hút tọa độ vừa định vị về đúng mặt đường gần nhất bằng OSRM Nearest Service
-      const snapped = await snapCoordsToRoad(pos.coords.latitude, pos.coords.longitude);
-      const label = snapped.roadName
-        ? `${snapped.roadName} (±${accuracyM}m)`
-        : `GPS hiện tại (±${accuracyM}m)`;
-
-      applyNewDepotCoords(snapped.lat, snapped.lng, label, true);
-      el.depotCoordChip.textContent = snapped.roadName
-        ? `Kho: ${snapped.roadName}`
-        : `Kho: ±${accuracyM}m`;
+      applyNewDepotCoords(lat, lng, label, true);
+      el.depotCoordChip.textContent = accuracyM > 0 ? `Kho: ±${accuracyM}m` : "Kho: GPS thật";
 
       if (accuracyM > 1500) {
         showToast(
-          `⚠️ Máy tính đang định vị theo IP mạng (sai số ~${(accuracyM / 1000).toFixed(1)} km). Bạn hãy gõ tên đường vào ô "🔍 Gõ địa chỉ Kho" hoặc kéo icon 🏭 để chuẩn xác tới từng mét!`,
-          "warn"
+          `📍 Đã đặt Kho theo vị trí mạng (±${(accuracyM / 1000).toFixed(1)} km). Bạn có thể kéo icon 🏭 hoặc gõ địa chỉ vào ô "🔍 Gõ địa chỉ Kho" để chuẩn tới từng mét!`,
+          "info"
         );
       } else if (interactive) {
         showToast(`📍 Đã định vị Kho tại ${label} & gom các xe chờ về đây!`, "info");
@@ -1330,24 +1313,37 @@ out center 140;`;
         map.setView([state.depotLat, state.depotLng], 15, { animate: true });
       }
       return true;
-    } catch (err) {
-      el.btnUseMyLocation.textContent = "📍 Lấy vị trí hiện tại";
-
-      const code = err?.code;
-      let reason = "Không lấy được GPS từ Windows/trình duyệt.";
-      if (code === 1) {
-        reason = "Trình duyệt đang chặn quyền Vị trí (bấm ổ khóa trên thanh URL → Cho phép Location).";
-      } else if (code === 2) {
-        reason = "Windows Location Services đang tắt.";
-      } else if (code === 3) {
-        reason = "Máy tính không trả về tín hiệu GPS.";
+    } catch {
+      // Dự phòng tức thì (~300ms) qua Backend IP-Geolocation khi Windows/trình duyệt tắt Location Services
+      try {
+        const approxRes = await apiFetch("/api/map-proxy/approx-location");
+        const loc = approxRes?.data;
+        if (loc && typeof loc.lat === "number" && typeof loc.lng === "number") {
+          applyNewDepotCoords(loc.lat, loc.lng, loc.label || "Vị trí khu vực", false);
+          el.depotCoordChip.textContent = "Kho: Khu vực IP";
+          el.btnUseMyLocation.textContent = "📍 Vị trí Kho";
+          if (interactive) {
+            showToast(
+              `📍 Đã định vị nhanh tại ${loc.label}. Kéo thả icon 🏭 hoặc gõ vào ô "🔍 Gõ địa chỉ Kho" nếu muốn chính xác tới số nhà!`,
+              "info"
+            );
+            await refreshFleetBoard(true);
+            map.setView([state.depotLat, state.depotLng], 14, { animate: true });
+          }
+          return true;
+        }
+      } catch {
+        // ignore and fall back to saved depot
       }
 
+      el.btnUseMyLocation.textContent = "📍 Vị trí Kho";
       const hadSaved = loadSavedDepotIfAny();
-      showToast(
-        `${reason} Hãy gõ địa chỉ vào ô "🔍 Gõ địa chỉ Kho" hoặc kéo icon 🏭 Kho trực tiếp trên bản đồ!`,
-        "warn"
-      );
+      if (interactive) {
+        showToast(
+          '⚠️ Máy chưa bật Location Services — bạn hãy gõ tên đường vào ô "🔍 Gõ địa chỉ Kho" hoặc kéo icon 🏭 Kho trên bản đồ nhé!',
+          "warn"
+        );
+      }
       return hadSaved;
     } finally {
       el.btnUseMyLocation.disabled = false;
@@ -2702,6 +2698,14 @@ out center 140;`;
     }
 
     try {
+      // Nếu lúc mở trang đầu tiên mạng chập chờn chưa đọc được config TomTom -> tự đọc lại & bật ngay lớp viền giao thông thật!
+      if (!state.tomtomEnabled) {
+        await loadMapProviderConfig();
+        if (state.tomtomEnabled && !state.tomtomTrafficOverlayOn) {
+          setTomTomTrafficOverlay(true, { silent: true });
+        }
+      }
+
       // 1. Làm mới nhẹ lớp phủ kẹt xe thật (TomTom Traffic Flow) bằng cách tăng version cache O(1)
       if (state.tomtomEnabled) {
         const verRes = await apiFetch("/api/map-proxy/refresh-traffic", { method: "POST" }).catch(() => null);
@@ -2814,6 +2818,9 @@ out center 140;`;
   function forceFullMapRender() {
     map.invalidateSize({ animate: false });
     activeBaseLayer?.getMaplibreMap?.()?.resize();
+    if (state.tomtomTrafficOverlayOn && map.hasLayer(tomtomTrafficFlowLayer)) {
+      tomtomTrafficFlowLayer.redraw();
+    }
   }
 
   window.CafeFleetMap = {

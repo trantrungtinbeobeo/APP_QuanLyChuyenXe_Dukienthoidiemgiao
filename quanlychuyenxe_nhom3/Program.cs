@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using quanlychuyenxe_nhom3.Data;
@@ -43,11 +44,20 @@ builder.Services.AddSingleton<MapTileMemoryCache>();
 builder.Services.AddHttpClient<IRoutingService, OsrmRoutingService>(client =>
 {
     client.DefaultRequestHeaders.UserAgent.ParseAdd("QuanLyChuyenXeNhom3/1.0");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(5)
 });
 builder.Services.AddHttpClient("TomTomProxy", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(8);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("QuanLyChuyenXeNhom3/1.0");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    MaxConnectionsPerServer = 16
 });
 
 // SignalR Realtime Tracking (đẩy tọa độ & Live ETA về Web Admin và Flutter App)

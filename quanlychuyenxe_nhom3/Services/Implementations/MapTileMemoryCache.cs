@@ -10,7 +10,7 @@ public sealed class MapTileMemoryCache : IDisposable
 {
     private readonly MemoryCache _cache = new(new MemoryCacheOptions
     {
-        SizeLimit = 500,
+        SizeLimit = 900,
         ExpirationScanFrequency = TimeSpan.FromMinutes(3)
     });
 

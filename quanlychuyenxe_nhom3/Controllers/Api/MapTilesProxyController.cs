@@ -86,6 +86,7 @@ public class MapTilesProxyController(
 
     /// <summary>
     /// Lớp phủ Lưu lượng giao thông thời gian thực 512px (vệt Xanh / Vàng / Đỏ ngoài đời thật tại TP.HCM & Việt Nam).
+    /// Cache tươi 2 phút + dự phòng tile gần nhất 30 phút để tuyến đường xanh/vàng/đỏ không bao giờ bị mất khi mạng chập chờn.
     /// </summary>
     [HttpGet("tomtom/traffic/{z:int}/{x:int}/{y:int}.png")]
     public Task<IActionResult> GetTomTomTrafficTile(int z, int x, int y, CancellationToken cancellationToken)
@@ -95,10 +96,103 @@ public class MapTilesProxyController(
         return ProxyTomTomTileAsync(
             cacheKey: $"tt:traffic:{gen}:{cz}:{x}:{y}",
             relativePathWithQuery: $"traffic/map/4/tile/flow/relative0/{cz}/{x}/{y}.png?tileSize=512",
-            browserCacheSeconds: 60,
-            serverCacheTtl: TimeSpan.FromSeconds(60),
+            browserCacheSeconds: 90,
+            serverCacheTtl: TimeSpan.FromSeconds(120),
             shardSeed: x + y,
-            cancellationToken);
+            cancellationToken: cancellationToken,
+            staleCacheKey: $"tt:traffic:stale:{cz}:{x}:{y}");
+    }
+
+    /// <summary>
+    /// Ước lượng nhanh vị trí khu vực hiện tại qua IP (dự phòng tức thì ~300ms khi Laptop Windows/Edge tắt Location Services).
+    /// Luôn trả HTTP 200 (có cache 10 phút) để không bao giờ gây lỗi trên Web hay Flutter.
+    /// </summary>
+    [HttpGet("approx-location")]
+    public async Task<IActionResult> GetApproxLocation(CancellationToken cancellationToken)
+    {
+        const string approxCacheKey = "approx:ip:location:v1";
+        if (tileCache.TryGet(approxCacheKey, out var cached) && cached is not null)
+        {
+            return Content(System.Text.Encoding.UTF8.GetString(cached.Bytes), "application/json");
+        }
+
+        double lat = 10.8018;
+        double lng = 106.7147;
+        string label = "Kho Trung tâm TP.HCM (ước lượng mặc định)";
+        string source = "Default";
+        bool isExactCity = false;
+
+        var client = httpClientFactory.CreateClient("TomTomProxy");
+
+        // Nguồn 1: ipwho.is (HTTPS, miễn phí, không cần key, trả nhanh ~300ms)
+        // Chỉ nhận tọa độ IP nằm trong vùng đô thị TP.HCM để tránh nhà mạng VNPT/Viettel/FPT định tuyến IP ra Hà Nội gây nhảy Kho 1.700 km!
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+            using var res = await client.GetAsync("https://ipwho.is/?fields=success,latitude,longitude,city,region", cts.Token);
+            if (res.IsSuccessStatusCode)
+            {
+                await using var stream = await res.Content.ReadAsStreamAsync(cts.Token);
+                var data = await JsonSerializer.DeserializeAsync<IpWhoIsResponse>(stream, JsonOptions, cts.Token);
+                if (data?.Success == true &&
+                    data.Latitude is >= 10.35 and <= 11.20 &&
+                    data.Longitude is >= 106.25 and <= 107.15)
+                {
+                    lat = Math.Round(data.Latitude.Value, 6);
+                    lng = Math.Round(data.Longitude.Value, 6);
+                    var city = !string.IsNullOrWhiteSpace(data.City) ? data.City.Trim() : (data.Region?.Trim() ?? "TP.HCM");
+                    label = $"Khu vực {city} (ước lượng IP)";
+                    source = "IP-Geo";
+                    isExactCity = true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "ipwho.is không phản hồi kịp, thử nguồn dự phòng.");
+        }
+
+        // Nguồn 2: ip-api.com nếu nguồn 1 chậm hoặc trỏ ngoài vùng TP.HCM
+        if (!isExactCity)
+        {
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                using var res = await client.GetAsync("http://ip-api.com/json/?fields=status,lat,lon,city,regionName", cts.Token);
+                if (res.IsSuccessStatusCode)
+                {
+                    await using var stream = await res.Content.ReadAsStreamAsync(cts.Token);
+                    var data = await JsonSerializer.DeserializeAsync<IpApiResponse>(stream, JsonOptions, cts.Token);
+                    if (data is not null &&
+                        string.Equals(data.Status, "success", StringComparison.OrdinalIgnoreCase) &&
+                        data.Lat is >= 10.35 and <= 11.20 &&
+                        data.Lon is >= 106.25 and <= 107.15)
+                    {
+                        lat = Math.Round(data.Lat.Value, 6);
+                        lng = Math.Round(data.Lon.Value, 6);
+                        var city = !string.IsNullOrWhiteSpace(data.City) ? data.City.Trim() : (data.RegionName?.Trim() ?? "TP.HCM");
+                        label = $"Khu vực {city} (ước lượng IP)";
+                        source = "IP-Geo";
+                        isExactCity = true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "ip-api.com không phản hồi kịp, dùng tọa độ TP.HCM mặc định.");
+            }
+        }
+
+        var json = JsonSerializer.Serialize(new
+        {
+            success = true,
+            data = new { lat, lng, label, source, isFallback = !isExactCity }
+        });
+
+        tileCache.Set(approxCacheKey, System.Text.Encoding.UTF8.GetBytes(json), "application/json", TimeSpan.FromMinutes(10));
+        return Content(json, "application/json");
     }
 
     /// <summary>
@@ -228,7 +322,8 @@ public class MapTilesProxyController(
         int browserCacheSeconds,
         TimeSpan serverCacheTtl,
         int shardSeed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? staleCacheKey = null)
     {
         var opts = routingOptions.Value;
         if (string.IsNullOrWhiteSpace(opts.TomTomApiKey))
@@ -244,38 +339,78 @@ public class MapTilesProxyController(
             return File(cached.Bytes, cached.ContentType);
         }
 
-        // Chia tải đều qua 4 máy chủ CDN a/b/c/d.api.tomtom.com để tải song song mượt hơn
-        var baseUrl = opts.TomTomBaseUrl.TrimEnd('/');
-        if (baseUrl.Equals("https://api.tomtom.com", StringComparison.OrdinalIgnoreCase))
+        var rawBaseUrl = opts.TomTomBaseUrl.TrimEnd('/');
+        var primaryBaseUrl = rawBaseUrl;
+        if (rawBaseUrl.Equals("https://api.tomtom.com", StringComparison.OrdinalIgnoreCase))
         {
             var sub = TomTomSubdomains[Math.Abs(shardSeed) % TomTomSubdomains.Length];
-            baseUrl = $"https://{sub}.api.tomtom.com";
+            primaryBaseUrl = $"https://{sub}.api.tomtom.com";
         }
 
         var separator = relativePathWithQuery.Contains('?') ? "&" : "?";
-        var fullUrl = $"{baseUrl}/{relativePathWithQuery}{separator}key={Uri.EscapeDataString(opts.TomTomApiKey.Trim())}";
+        var encodedKey = Uri.EscapeDataString(opts.TomTomApiKey.Trim());
+        var client = httpClientFactory.CreateClient("TomTomProxy");
 
-        try
+        string[] attemptUrls = primaryBaseUrl == rawBaseUrl
+            ? [$"{primaryBaseUrl}/{relativePathWithQuery}{separator}key={encodedKey}"]
+            : [
+                $"{primaryBaseUrl}/{relativePathWithQuery}{separator}key={encodedKey}",
+                $"{rawBaseUrl}/{relativePathWithQuery}{separator}key={encodedKey}"
+              ];
+
+        int lastStatus = StatusCodes.Status502BadGateway;
+        for (int attempt = 0; attempt < attemptUrls.Length; attempt++)
         {
-            var client = httpClientFactory.CreateClient("TomTomProxy");
-            using var response = await client.GetAsync(fullUrl, cancellationToken);
-            if (!response.IsSuccessStatusCode)
+            try
             {
-                return StatusCode((int)response.StatusCode);
+                using var response = await client.GetAsync(attemptUrls[attempt], cancellationToken);
+                if (response.IsSuccessStatusCode)
+                {
+                    var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+                    var contentType = response.Content.Headers.ContentType?.ToString() ?? "image/png";
+                    tileCache.Set(cacheKey, bytes, contentType, serverCacheTtl);
+                    if (!string.IsNullOrEmpty(staleCacheKey))
+                    {
+                        tileCache.Set(staleCacheKey, bytes, contentType, TimeSpan.FromMinutes(30));
+                    }
+
+                    Response.Headers.CacheControl = $"public, max-age={browserCacheSeconds}";
+                    return File(bytes, contentType);
+                }
+
+                lastStatus = (int)response.StatusCode;
+                if (attempt == 0 && (lastStatus == 429 || lastStatus >= 500))
+                {
+                    await Task.Delay(200, cancellationToken);
+                    continue;
+                }
+                break;
             }
-
-            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-            var contentType = response.Content.Headers.ContentType?.ToString() ?? "image/png";
-            tileCache.Set(cacheKey, bytes, contentType, serverCacheTtl);
-
-            Response.Headers.CacheControl = $"public, max-age={browserCacheSeconds}";
-            return File(bytes, contentType);
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Không tải được tile TomTom (lần {Attempt}).", attempt + 1);
+                if (attempt == 0 && attemptUrls.Length > 1)
+                {
+                    await Task.Delay(200, cancellationToken);
+                    continue;
+                }
+            }
         }
-        catch (Exception ex)
+
+        // Nếu TomTom tạm nghẽn/rate-limit -> phục vụ tile dự phòng gần nhất để viền xanh/vàng/đỏ không bao giờ biến mất!
+        if (!string.IsNullOrEmpty(staleCacheKey) &&
+            tileCache.TryGet(staleCacheKey, out var staleTile) &&
+            staleTile is not null)
         {
-            logger.LogWarning(ex, "Không tải được tile TomTom.");
-            return StatusCode(StatusCodes.Status502BadGateway);
+            Response.Headers.CacheControl = "public, max-age=30";
+            return File(staleTile.Bytes, staleTile.ContentType);
         }
+
+        return StatusCode(lastStatus);
     }
 
     private async Task<IActionResult> ProxyExternalRasterTileAsync(
@@ -365,5 +500,41 @@ public class MapTilesProxyController(
 
         [JsonPropertyName("display_name")]
         public string? DisplayName { get; set; }
+    }
+
+    private sealed class IpWhoIsResponse
+    {
+        [JsonPropertyName("success")]
+        public bool Success { get; set; }
+
+        [JsonPropertyName("latitude")]
+        public double? Latitude { get; set; }
+
+        [JsonPropertyName("longitude")]
+        public double? Longitude { get; set; }
+
+        [JsonPropertyName("city")]
+        public string? City { get; set; }
+
+        [JsonPropertyName("region")]
+        public string? Region { get; set; }
+    }
+
+    private sealed class IpApiResponse
+    {
+        [JsonPropertyName("status")]
+        public string? Status { get; set; }
+
+        [JsonPropertyName("lat")]
+        public double? Lat { get; set; }
+
+        [JsonPropertyName("lon")]
+        public double? Lon { get; set; }
+
+        [JsonPropertyName("city")]
+        public string? City { get; set; }
+
+        [JsonPropertyName("regionName")]
+        public string? RegionName { get; set; }
     }
 }

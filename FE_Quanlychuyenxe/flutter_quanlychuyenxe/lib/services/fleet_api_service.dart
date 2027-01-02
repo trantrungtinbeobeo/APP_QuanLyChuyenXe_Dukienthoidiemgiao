@@ -100,6 +100,27 @@ class FleetApiService {
     return AddressSearchResult.fromJson(data);
   }
 
+  /// Dự phòng ước lượng vị trí khu vực tức thì (~300ms) qua Backend khi Laptop/Windows tắt Location Services.
+  static Future<({double lat, double lng, String label, bool isFallback})?>
+      getApproxLocation() async {
+    try {
+      final res = await _request('GET', '/api/map-proxy/approx-location');
+      final data = res['data'] as Map<String, dynamic>?;
+      if (data == null) return null;
+      final lat = (data['lat'] as num?)?.toDouble();
+      final lng = (data['lng'] as num?)?.toDouble();
+      if (lat == null || lng == null) return null;
+      return (
+        lat: lat,
+        lng: lng,
+        label: data['label']?.toString() ?? 'TP. Hồ Chí Minh',
+        isFallback: data['isFallback'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<FleetBoardSnapshot> getFleetSnapshot({
     double? depotLat,
     double? depotLng,

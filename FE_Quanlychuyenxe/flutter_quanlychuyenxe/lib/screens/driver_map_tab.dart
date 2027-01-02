@@ -156,6 +156,10 @@ class _DriverMapTabState extends State<DriverMapTab>
   void didUpdateWidget(covariant DriverMapTab oldWidget) {
     super.didUpdateWidget(oldWidget);
 
+    if (widget.isVisible && !oldWidget.isVisible && !_tomtomTrafficAvailable) {
+      unawaited(_initMapConfigAndSync());
+    }
+
     if (widget.serverJamAheadActive != oldWidget.serverJamAheadActive) {
       _isJamAhead = widget.serverJamAheadActive;
     }
@@ -303,17 +307,19 @@ class _DriverMapTabState extends State<DriverMapTab>
     }
   }
 
-  // ================= ĐỊNH VỊ GPS THẬT / TÌM ĐỊA CHỈ LÀM KHO =================
-  Future<bool> _ensureLocationPermission() async {
+  // ================= ĐỊNH VỊ GPS THẬT / DỰ PHÒNG NHANH / TÌM ĐỊA CHỈ LÀM KHO =================
+  Future<bool> _ensureLocationPermission({bool silentOnWebDeny = false}) async {
     // Trên trình duyệt Web (Edge / Chrome), tránh gọi Geolocator.requestPermission()
     // vì geolocator_web gọi getCurrentPosition không cấu hình và dễ trả nhầm deniedForever.
     if (kIsWeb) {
       try {
         final perm = await Geolocator.checkPermission();
         if (perm == LocationPermission.deniedForever) {
-          _showLocationFallbackDialog(
-            'Trình duyệt Edge/Chrome đang chặn quyền Vị trí. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ → Vị trí → Cho phép, hoặc chọn nhanh 1 trong 2 cách bên dưới:',
-          );
+          if (!silentOnWebDeny) {
+            _showLocationFallbackDialog(
+              'Trình duyệt Edge/Chrome đang chặn quyền Vị trí. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ → Vị trí → Cho phép, hoặc chọn nhanh 1 trong 2 cách bên dưới:',
+            );
+          }
           return false;
         }
       } catch (_) {
@@ -340,41 +346,49 @@ class _DriverMapTabState extends State<DriverMapTab>
     return true;
   }
 
-  Future<Position> _fetchCurrentPositionReliable() async {
+  /// Lấy tọa độ nhanh đa tầng (0.2s–5s tối đa, không bao giờ treo 20 giây):
+  /// - Web (Windows Edge/Chrome): LocationAccuracy.low timeout 3.5s (tránh treo chờ chip GPS).
+  /// - Android/iOS: LocationAccuracy.high (Fused Wi-Fi+Cell+GPS) 5s -> getLastKnownPosition (~10ms) -> low 3s.
+  Future<Position?> _fetchCurrentPositionFast() async {
     if (kIsWeb) {
-      // Laptop Windows (Edge/Chrome) không có chip GPS vệ tinh -> dùng accuracy medium/low (enableHighAccuracy: false)
       try {
         return await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.medium,
-            timeLimit: Duration(seconds: 12),
+            accuracy: LocationAccuracy.low,
+            timeLimit: Duration(milliseconds: 3500),
           ),
         );
       } catch (_) {
-        return await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.low,
-            timeLimit: Duration(seconds: 10),
-          ),
-        );
+        return null;
       }
     }
 
-    // Điện thoại Android/iOS: ưu tiên chip GPS vệ tinh chính xác cao, dự phòng về medium nếu ở trong nhà
+    // Điện thoại Android/iOS: Fused Location (high) lấy nhanh cả trong nhà lẫn ngoài trời (0.5–2s)
     try {
       return await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.bestForNavigation,
-          timeLimit: Duration(seconds: 10),
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 5),
         ),
       );
     } catch (_) {
-      return await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.medium,
-          timeLimit: Duration(seconds: 10),
-        ),
-      );
+      // Dự phòng 1: Tọa độ gần nhất OS vừa lưu (~10ms!)
+      try {
+        final lastKnown = await Geolocator.getLastKnownPosition();
+        if (lastKnown != null) return lastKnown;
+      } catch (_) {}
+
+      // Dự phòng 2: Mạng di động / Wi-Fi (low, 3s)
+      try {
+        return await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low,
+            timeLimit: Duration(seconds: 3),
+          ),
+        );
+      } catch (_) {
+        return null;
+      }
     }
   }
 
@@ -422,37 +436,89 @@ class _DriverMapTabState extends State<DriverMapTab>
   }
 
   Future<void> _useMyCurrentGpsAsDepot() async {
-    if (!await _ensureLocationPermission()) return;
     setState(() {
       _isBusy = true;
-      _busyMessage = 'Đang lấy tọa độ vị trí hiện tại...';
+      _busyMessage = 'Đang xác định vị trí hiện tại...';
     });
 
     try {
-      final pos = await _fetchCurrentPositionReliable();
-      widget.onDepotChanged(
-        pos.latitude,
-        pos.longitude,
-        'Vị trí hiện tại (±${pos.accuracy.round()}m)',
-        userInitiated: true,
-      );
-      if (mounted) {
+      final hasPerm = await _ensureLocationPermission(silentOnWebDeny: true);
+      final pos = hasPerm ? await _fetchCurrentPositionFast() : null;
+
+      if (pos != null) {
+        final accM = pos.accuracy.round();
+        widget.onDepotChanged(
+          pos.latitude,
+          pos.longitude,
+          accM > 0 ? 'Vị trí hiện tại (±${accM}m)' : 'Vị trí hiện tại',
+          userInitiated: true,
+        );
+        if (mounted) {
+          setState(() {
+            _pinDepotMode = false;
+            if (widget.member?.isInTransit != true) {
+              _currentTruckPos = LatLng(pos.latitude, pos.longitude);
+            }
+          });
+          _mapController.moveTo(pos.latitude, pos.longitude, zoom: 15.5);
+          _showSnack(
+            accM > 1500
+                ? '📍 Đã đặt Kho theo vị trí mạng (±${(accM / 1000).toStringAsFixed(1)} km). Bấm "Tìm Kho" nếu muốn chính xác tới số nhà!'
+                : '📍 Đã đặt vị trí hiện tại làm Kho (±${accM}m)!',
+          );
+        }
+        return;
+      }
+
+      // Dự phòng siêu nhanh (~300ms) qua Backend IP-Geolocation khi Windows/Edge tắt Location Services hoặc trong nhà mất sóng GPS
+      final approx = await FleetApiService.getApproxLocation();
+      if (approx != null && mounted) {
+        widget.onDepotChanged(
+          approx.lat,
+          approx.lng,
+          approx.label,
+          userInitiated: true,
+        );
         setState(() {
           _pinDepotMode = false;
           if (widget.member?.isInTransit != true) {
-            _currentTruckPos = LatLng(pos.latitude, pos.longitude);
+            _currentTruckPos = LatLng(approx.lat, approx.lng);
           }
         });
-        _mapController.moveTo(pos.latitude, pos.longitude, zoom: 15.5);
-        _showSnack('📍 Đã đặt vị trí hiện tại làm Kho (±${pos.accuracy.round()}m)!');
+        _mapController.moveTo(approx.lat, approx.lng, zoom: 14.5);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                '📍 Đã định vị nhanh tại ${approx.label}. Muốn chính xác tới số nhà, hãy bấm "Tìm Kho" hoặc chạm bản đồ!',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              backgroundColor: const Color(0xFF0F172A),
+              duration: const Duration(seconds: 5),
+              action: SnackBarAction(
+                label: 'Chạm chọn Kho',
+                textColor: const Color(0xFF2DD4BF),
+                onPressed: () {
+                  if (!mounted) return;
+                  setState(() {
+                    _pinDepotMode = true;
+                    _pinDestinationMode = false;
+                  });
+                  _showSnack('📍 Chạm 1 điểm bất kỳ trên bản đồ để đặt làm Kho chính xác!');
+                },
+              ),
+            ),
+          );
+        return;
       }
-    } catch (e) {
+
       if (kIsWeb) {
         await _showLocationFallbackDialog(
-          'Edge/Windows không trả về tọa độ vị trí ($e).',
+          'Edge/Windows chưa bật quyền Vị trí và không nhận được tín hiệu GPS.',
         );
       } else {
-        _showSnack('Không lấy được GPS hiện tại: $e', isError: true);
+        _showSnack('Không lấy được tín hiệu GPS — hãy bấm "Tìm Kho" để chọn địa chỉ!', isWarn: true);
       }
     } finally {
       if (mounted) {
@@ -1009,6 +1075,16 @@ class _DriverMapTabState extends State<DriverMapTab>
 
   // ================= ACTIONS PHỤ TRỢ =================
   Future<void> _refreshTrafficAndRoute() async {
+    if (!_tomtomTrafficAvailable) {
+      final enabled = await FleetApiService.isTomTomTrafficEnabled();
+      if (mounted && enabled) {
+        setState(() {
+          _tomtomTrafficAvailable = true;
+          _showTomTomTraffic = true;
+        });
+      }
+    }
+
     final ver = await FleetApiService.refreshTrafficOverlayVersion();
     if (mounted) {
       setState(() => _trafficTileVersion = ver);

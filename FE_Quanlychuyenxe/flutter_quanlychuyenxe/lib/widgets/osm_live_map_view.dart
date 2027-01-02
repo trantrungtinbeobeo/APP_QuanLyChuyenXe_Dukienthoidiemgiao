@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_vector_tiles/flutter_map_vector_tiles.dart' as vt;
+import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import '../config/api_config.dart';
@@ -172,9 +172,19 @@ class OsmLiveMapView extends StatefulWidget {
 class _OsmLiveMapViewState extends State<OsmLiveMapView> {
   final MapController _mapController = MapController();
 
-  // Dùng NetworkTileProvider an toàn: tắt abortObsoleteRequests & bật silenceExceptions
-  // để triệt tiêu 100% lỗi browser_client.dart:351 trên Edge/Chrome Web và lỗi mạng chập chờn 3G!
-  late final TileProvider _safeTileProvider = NetworkTileProvider(
+  // Dùng 1 http.Client do chính State này quản lý vòng đời (CHỈ đóng trong dispose() của map).
+  // Lý do cực quan trọng: flutter_map 8.4 tự gọi tileProvider.dispose() mỗi khi 1 TileLayer bị unmount
+  // (VD khi VectorTileLayer nạp xong thay thế lớp Raster dự phòng, hoặc khi bấm Làm mới đổi version).
+  // Nếu không truyền httpClient từ ngoài, TileLayer.dispose() sẽ đóng mất HTTP client khiến toàn bộ
+  // lớp phủ giao thông xanh/vàng/đỏ của TomTom bị "Client is already closed" và biến mất hoàn toàn!
+  late final http.Client _tileHttpClient = http.Client();
+  late final TileProvider _rasterTileProvider = NetworkTileProvider(
+    httpClient: _tileHttpClient,
+    silenceExceptions: true,
+    abortObsoleteRequests: false,
+  );
+  late final TileProvider _trafficTileProvider = NetworkTileProvider(
+    httpClient: _tileHttpClient,
     silenceExceptions: true,
     abortObsoleteRequests: false,
   );
@@ -200,10 +210,10 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
   void initState() {
     super.initState();
     widget.controller._attach(this);
-    // Chỉ nạp bản đồ khi Tab Bản đồ thực sự được mở (không tranh băng thông với Tab Đơn hôm nay lúc mới đăng nhập!)
+    // Nạp sẵn Vector style trong nền ngay khi vào màn hình Tài xế để lúc bấm sang Tab Bản đồ hiện tức thì 0ms!
+    _ensureVectorStyleLoaded(_currentStyleItem);
     if (widget.isVisible) {
       _hasBeenVisible = true;
-      _ensureVectorStyleLoaded(_currentStyleItem);
     }
   }
 
@@ -233,7 +243,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
   @override
   void dispose() {
     widget.controller._detach(this);
-    _safeTileProvider.dispose();
+    _rasterTileProvider.dispose();
+    _trafficTileProvider.dispose();
+    _tileHttpClient.close();
     for (final style in _loadedVectorStyles.values) {
       style.dispose();
     }
@@ -399,9 +411,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
                 rasterSources: loadedVector.rasterSources,
                 sprites: loadedVector.sprites,
                 glyphs: loadedVector.glyphs,
-                concurrency: kIsWeb ? 1 : 3,
-                tileFadeDuration: const Duration(milliseconds: 120),
-                labelFadeDuration: const Duration(milliseconds: 120),
+                concurrency: 4,
+                tileFadeDuration: const Duration(milliseconds: 100),
+                labelFadeDuration: const Duration(milliseconds: 100),
                 diskCacheMaximumSizeInBytes: 40 * 1024 * 1024,
               )
             else
@@ -410,28 +422,31 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
                 urlTemplate: fallbackRasterUrl,
                 fallbackUrl:
                     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-                tileProvider: _safeTileProvider,
+                tileProvider: _rasterTileProvider,
+                evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
                 keepBuffer: 2,
                 panBuffer: 1,
                 userAgentPackageName: 'vn.cafefleet.mobile',
               ),
 
             // 2. LỚP PHỦ LƯU LƯỢNG GIAO THÔNG THỰC TẾ TOMTOM API (512px HiDPI từ Backend MVC)
+            // Không bọc Opacity ngoài TileLayer để tránh tạo GPU saveLayer toàn màn hình gây lag/mất vệt xanh;
+            // ảnh PNG relative0 của TomTom đã trong suốt sẵn cực sắc nét!
             if (widget.showTomTomTraffic)
-              Opacity(
-                opacity: 0.84,
-                child: TileLayer(
-                  key: ValueKey<int>(widget.trafficTileVersion),
-                  urlTemplate:
-                      '${ApiConfig.baseUrl}/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=${widget.trafficTileVersion}',
-                  tileDimension: 512,
-                  zoomOffset: -1.0,
-                  maxZoom: 20.0,
-                  tileProvider: _safeTileProvider,
-                  keepBuffer: 1,
-                  panBuffer: 1,
-                  userAgentPackageName: 'vn.cafefleet.mobile',
+              TileLayer(
+                key: ValueKey<String>(
+                  'tomtom_traffic_${ApiConfig.baseUrl}_${widget.trafficTileVersion}',
                 ),
+                urlTemplate:
+                    '${ApiConfig.baseUrl}/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=${widget.trafficTileVersion}',
+                tileDimension: 512,
+                zoomOffset: -1.0,
+                maxZoom: 20.0,
+                tileProvider: _trafficTileProvider,
+                evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
+                keepBuffer: 2,
+                panBuffer: 1,
+                userAgentPackageName: 'vn.cafefleet.mobile',
               ),
 
             // 3. TUYẾN ĐƯỜNG RIÊNG CỦA TÀI XẾ (Xanh / Cam / Đỏ theo lưu lượng TomTom)

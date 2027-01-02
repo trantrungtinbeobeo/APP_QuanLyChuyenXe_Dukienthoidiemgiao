@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
@@ -247,7 +247,7 @@ class _DriverMapTabState extends State<DriverMapTab>
   }
 
   // ================= GIAI ĐOẠN 1: ƯỚC TÍNH LỘ TRÌNH TRƯỚC KHI XUẤT PHÁT =================
-  Future<void> _previewRoute({
+  Future<void> _loadPreviewRoute({
     double? destLat,
     double? destLng,
     bool forceRefresh = false,
@@ -701,7 +701,7 @@ class _DriverMapTabState extends State<DriverMapTab>
         }
       } catch (_) {}
     } else if (_previewRoute != null) {
-      await _previewRoute(forceRefresh: true);
+      await _loadPreviewRoute(forceRefresh: true);
     }
 
     _showSnack('↻ Đã cập nhật lưu lượng giao thông thời gian thực mới nhất!');
@@ -1063,7 +1063,7 @@ class _DriverMapTabState extends State<DriverMapTab>
                   onTap: (_, latLng) {
                     if (_pinDestinationMode) {
                       setState(() => _pinDestinationMode = false);
-                      _previewRoute(
+                      _loadPreviewRoute(
                         destLat: double.parse(latLng.latitude.toStringAsFixed(6)),
                         destLng: double.parse(latLng.longitude.toStringAsFixed(6)),
                       );
@@ -1081,7 +1081,7 @@ class _DriverMapTabState extends State<DriverMapTab>
                       child: TileLayer(
                         urlTemplate:
                             '${ApiConfig.baseUrl}/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=$_trafficTileVersion',
-                        tileDimension: 512,
+                        tileSize: 512,
                         zoomOffset: -1.0,
                         maxZoom: 20.0,
                       ),
@@ -1305,7 +1305,7 @@ class _DriverMapTabState extends State<DriverMapTab>
             Row(
               children: [
                 OutlinedButton.icon(
-                  onPressed: _isBusy ? null : () => _previewRoute(),
+                  onPressed: _isBusy ? null : () => _loadPreviewRoute(),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,
                     side: const BorderSide(color: Colors.white54),

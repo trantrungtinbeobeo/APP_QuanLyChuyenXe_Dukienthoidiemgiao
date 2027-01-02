@@ -113,10 +113,10 @@ class FleetApiService {
       body: {
         'depotLat': depotLat,
         'depotLng': depotLng,
-        if (depotAddress != null) 'depotAddress': depotAddress,
-        if (destLat != null) 'destLat': destLat,
-        if (destLng != null) 'destLng': destLng,
-        if (destLabel != null) 'destLabel': destLabel,
+        'depotAddress': ?depotAddress,
+        'destLat': ?destLat,
+        'destLng': ?destLng,
+        'destLabel': ?destLabel,
         'forceRefresh': forceRefresh,
       },
     );
@@ -136,7 +136,7 @@ class FleetApiService {
       body: {
         'depotLat': depotLat,
         'depotLng': depotLng,
-        if (depotAddress != null) 'depotAddress': depotAddress,
+        'depotAddress': ?depotAddress,
       },
     );
     final data = res['data'] as Map<String, dynamic>?;
@@ -220,7 +220,7 @@ class FleetApiService {
       '/api/warehouse/ocr-scan-push',
       body: {
         'rawText': rawText,
-        if (driverId != null) 'driverId': driverId,
+        'driverId': ?driverId,
         if (branchCode != null && branchCode.isNotEmpty) 'branchCode': branchCode,
         if (cargoDescription != null && cargoDescription.isNotEmpty)
           'cargoDescription': cargoDescription,

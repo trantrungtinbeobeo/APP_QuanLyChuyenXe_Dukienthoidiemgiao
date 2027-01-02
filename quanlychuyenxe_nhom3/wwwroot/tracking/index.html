@@ -12,9 +12,9 @@
   />
   <link
     rel="stylesheet"
-    href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+    href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css"
   />
-  <link rel="stylesheet" href="/tracking/tracking.css" />
+  <link rel="stylesheet" href="/tracking/tracking.css?v=20270102b" />
 </head>
 <body>
   <!-- ================= LOGIN OVERLAY (CHỈ DÀNH CHO TÀI KHOẢN QUẢN LÝ KHO TRÊN WEB) ================= -->
@@ -530,15 +530,20 @@
     </div>
   </div>
 
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+  <script>
+    if (typeof window.signalR === "undefined") {
+      document.write('<script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"><\/script>');
+    }
+  </script>
   <script
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
     crossorigin=""
   ></script>
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
   <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.20/leaflet-maplibre-gl.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
-  <script src="/tracking/tracking.js"></script>
-  <script src="/tracking/warehouse-portal.js"></script>
+  <script src="/tracking/tracking.js?v=20270102b"></script>
+  <script src="/tracking/warehouse-portal.js?v=20270102b"></script>
 </body>
 </html>

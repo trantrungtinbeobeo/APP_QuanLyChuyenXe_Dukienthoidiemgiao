@@ -839,13 +839,16 @@ out center 140;`;
 
   async function initSignalR() {
     if (typeof signalR === "undefined") {
-      setConnStatus("offline", "SignalR chưa tải");
+      setConnStatus("offline", "SignalR chưa tải CDN");
+      el.signalrPill.title = "Không tải được thư viện signalr.min.js từ CDN (kiểm tra mạng Internet).";
       return;
     }
 
+    const hubUrl = `${window.location.origin}/hubs/tracking`;
     hubConnection = new signalR.HubConnectionBuilder()
-      .withUrl("/hubs/tracking")
-      .withAutomaticReconnect([0, 2000, 5000])
+      .withUrl(hubUrl)
+      .withAutomaticReconnect([0, 2000, 5000, 10000])
+      .configureLogging(signalR.LogLevel.Warning)
       .build();
 
     // Nhận vị trí real-time của BẤT KỲ xe nào trong 4 xe đang chạy!
@@ -883,20 +886,31 @@ out center 140;`;
       window.dispatchEvent(new CustomEvent("cafefleet:realtime-sync", { detail: payload }));
     });
 
-    hubConnection.onreconnecting(() => setConnStatus("connecting", "Đang nối lại..."));
+    hubConnection.onreconnecting((err) => {
+      setConnStatus("connecting", "Đang nối lại...");
+      el.signalrPill.title = err ? `Đang nối lại SignalR: ${err.message}` : "Đang nối lại SignalR...";
+    });
     hubConnection.onreconnected(async () => {
       setConnStatus("online", "SignalR Trực tiếp");
+      el.signalrPill.title = `Đã kết nối ${hubUrl}`;
       await hubConnection.invoke("JoinAdminDashboard").catch(() => {});
     });
-    hubConnection.onclose(() => setConnStatus("offline", "Mất SignalR"));
+    hubConnection.onclose((err) => {
+      setConnStatus("offline", "Mất SignalR");
+      el.signalrPill.title = err ? `Mất kết nối SignalR: ${err.message}` : "Đã đóng kết nối SignalR";
+    });
 
     try {
       await hubConnection.start();
       setConnStatus("online", "SignalR Trực tiếp");
+      el.signalrPill.title = `Đã kết nối ${hubUrl}`;
       await hubConnection.invoke("JoinAdminDashboard");
     } catch (err) {
+      const reason = err?.message || String(err);
       setConnStatus("offline", "REST Fallback");
-      console.warn("SignalR start error:", err);
+      el.signalrPill.title = `Lỗi kết nối SignalR (${hubUrl}): ${reason}`;
+      console.error("SignalR start error:", err);
+      showToast(`⚠️ SignalR lỗi (${reason}) — hệ thống tự chuyển sang REST Fallback.`, "warn");
     }
   }
 
@@ -2463,18 +2477,25 @@ out center 140;`;
 
   // ================= BOOTSTRAP =================
   (async () => {
-    // Khởi tạo giao diện bản đồ đẹp mặc định (OpenFreeMap OSM Hiện đại) hoặc style đã lưu
-    let savedStyle = "osm_liberty";
-    try {
-      const s = localStorage.getItem(MAP_STYLE_STORAGE_KEY);
-      if (s && MAP_STYLES.some((x) => x.id === s)) savedStyle = s;
-    } catch {
-      // ignore
-    }
-    applyMapStyle(savedStyle, { save: false, silent: true, redrawRoutes: false });
+    // 1. Kết nối SignalR ĐẦU TIÊN (độc lập hoàn toàn với bản đồ để không bao giờ bị lỗi map làm kẹt SignalR!)
+    initSignalR();
 
-    await initSignalR();
-    // Nếu người dùng đã tự chọn vị trí Kho trước đó -> giữ nguyên KHÔNG tự giựt về vị trí IP mạng!
+    // 2. Khởi tạo giao diện bản đồ đẹp mặc định (OpenFreeMap OSM Hiện đại) hoặc style đã lưu
+    try {
+      let savedStyle = "osm_liberty";
+      try {
+        const s = localStorage.getItem(MAP_STYLE_STORAGE_KEY);
+        if (s && MAP_STYLES.some((x) => x.id === s)) savedStyle = s;
+      } catch {
+        // ignore
+      }
+      applyMapStyle(savedStyle, { save: false, silent: true, redrawRoutes: false });
+    } catch (err) {
+      console.error("Map style init fallback:", err);
+      applyMapStyle("esri", { save: false, silent: true, redrawRoutes: false });
+    }
+
+    // 3. Nếu người dùng đã tự chọn vị trí Kho trước đó -> giữ nguyên KHÔNG tự giựt về vị trí IP mạng!
     const hadCustomDepot = loadSavedDepotIfAny();
     if (!hadCustomDepot) {
       await detectAndSetCurrentLocationAsDepot({ interactive: false });

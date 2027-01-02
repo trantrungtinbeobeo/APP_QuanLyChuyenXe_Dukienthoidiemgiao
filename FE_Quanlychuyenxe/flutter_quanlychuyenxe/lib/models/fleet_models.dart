@@ -435,6 +435,9 @@ class OcrPushResult {
     required this.vehiclePlate,
     required this.assignedDriverName,
     required this.branchName,
+    required this.customerName,
+    required this.deliveryAddress,
+    required this.customerPhone,
     required this.cargoDescription,
     required this.cargoWeightKg,
     required this.recordedDateVn,
@@ -448,6 +451,9 @@ class OcrPushResult {
   final String vehiclePlate;
   final String assignedDriverName;
   final String branchName;
+  final String customerName;
+  final String deliveryAddress;
+  final String customerPhone;
   final String cargoDescription;
   final double cargoWeightKg;
   final String recordedDateVn;
@@ -468,6 +474,9 @@ class OcrPushResult {
       vehiclePlate: (json['vehiclePlate'] ?? json['tripCode'] ?? '').toString(),
       assignedDriverName: driverName.isNotEmpty ? driverName : 'Tài xế kho',
       branchName: (json['branchName'] ?? '').toString(),
+      customerName: (json['customerName'] ?? '').toString(),
+      deliveryAddress: (json['deliveryAddress'] ?? '').toString(),
+      customerPhone: (json['customerPhone'] ?? '').toString(),
       cargoDescription: (json['cargoDescription'] ?? '').toString(),
       cargoWeightKg: _toDouble(json['cargoWeightKg']),
       recordedDateVn: dateVn,

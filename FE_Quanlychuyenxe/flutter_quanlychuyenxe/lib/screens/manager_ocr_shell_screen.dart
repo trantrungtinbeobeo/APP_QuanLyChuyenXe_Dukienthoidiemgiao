@@ -8,11 +8,12 @@ import '../models/auth_session.dart';
 import '../models/fleet_models.dart';
 import '../services/fleet_api_service.dart';
 import '../utils/ocr_order_validator.dart';
+import '../widgets/laptop_camera_scanner.dart';
 import 'login_screen.dart';
 
-/// Màn hình dành riêng cho Quản lý kho khi đăng nhập trên điện thoại Flutter:
-/// Chỉ mở đúng chức năng Quét nhãn giấy OCR / mã QR bằng Google ML Kit -> kiểm duyệt đúng nhãn đơn hàng
-/// -> đẩy thẳng vào PostgreSQL và đồng bộ realtime lên Lịch biểu hôm nay trên Web & App Tài xế.
+/// Màn hình Quét Hóa Đơn / Nhãn Thùng Hàng dành cho Quản lý kho:
+/// - Dùng chung 100% logic & Bộ khung Chi tiết Hóa đơn cho CẢ Camera Điện thoại (Google ML Kit) lẫn Camera Laptop (Webcam Web OCR/QR).
+/// - Hỗ trợ chế độ Quét Tự Động (Auto-Scan), tự lọc bỏ các dòng không liên quan và bắt buộc có CẢ Quận giao + Tên Tài xế hợp lệ.
 class ManagerOcrShellScreen extends StatefulWidget {
   const ManagerOcrShellScreen({super.key, required this.session});
 
@@ -24,39 +25,92 @@ class ManagerOcrShellScreen extends StatefulWidget {
 
 class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
   final ImagePicker _picker = ImagePicker();
+
+  // Văn bản gốc từ Camera (điện thoại hoặc laptop)
   final TextEditingController _rawTextCtrl = TextEditingController();
+
+  // Các ô dữ liệu trong Bộ khung Chi tiết Hóa đơn (tự tổng hợp sau khi lọc dòng rác)
+  final TextEditingController _companyCtrl = TextEditingController();
+  final TextEditingController _addressCtrl = TextEditingController();
+  final TextEditingController _phoneCtrl = TextEditingController();
   final TextEditingController _cargoCtrl = TextEditingController();
   final TextEditingController _weightCtrl = TextEditingController(text: '180');
 
   bool _isScanning = false;
   bool _isSubmitting = false;
+  bool _autoScanEnabled = true;
+  bool _webCameraOpen = false;
+  String _activeCameraMode =
+      supportsLaptopWebCamera ? 'laptop' : 'phone'; // 'laptop' | 'phone'
+  bool _isApplyingProgrammaticUpdate = false;
+
   String? _capturedImagePath;
-  String? _detectedSourceType; // "Mã QR / Barcode" | "OCR Văn bản"
-  String? _selectedBranchCode; // null = tự nhận từ văn bản OCR, hoặc Q9 / Q1 / Q12
-  int? _selectedDriverId; // null = tự nhận theo tên tài xế trong văn bản OCR
+  String? _detectedSourceType;
+  String? _selectedBranchCode;
+  int? _selectedDriverId;
 
   OcrOrderValidationResult? _validation;
   List<FleetMemberSnapshot> _drivers = [];
   final List<OcrPushResult> _recentPushes = [];
 
-  bool get _supportsMlKit =>
+  bool get _supportsMobileMlKit =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
+  static const _quickTestScenarios = [
+    (
+      label: '✅ Hóa đơn + dòng rác',
+      source: 'Mẫu test hóa đơn đầy đủ',
+      text: 'Công ty TNHH Cà Phê Phin Việt - Chi nhánh Quận 9\n'
+          'Địa chỉ: 188 Lê Văn Việt, P. Hiệp Phú, Quận 9, TP.HCM\n'
+          'SĐT: 0903100009\n'
+          'Tài xế: Nguyễn Văn Hùng (51C-456.78)\n'
+          '20kg hạt Arabica rang mộc\n'
+          '10kg Robusta Honey, 10 thùng sữa tươi thanh trùng\n'
+          'WIFI: CafeFree2027\n'
+          'Tổng tiền: 0đ - VAT 8%\n'
+          'Cảm ơn quý khách hẹn gặp lại!'
+    ),
+    (
+      label: '✅ Giấy dán thùng Q.1',
+      source: 'Mẫu test nhãn giấy viết tay',
+      text: 'Quán Cà Phê Phin Việt Q1\n'
+          'Đ/c: 88 Lê Lợi, Bến Nghé, Quận 1\n'
+          'Tài xế Tuấn - 25kg hạt Espresso Blend, 12 thùng sữa yến mạch\n'
+          'Thu ngân: Lan Anh'
+    ),
+    (
+      label: '❌ Thiếu tài xế',
+      source: 'Mẫu test thiếu tài xế',
+      text: 'Giao Chi nhánh Quận 12\n'
+          '20kg hạt Robusta, 8 thùng syrup đào'
+    ),
+    (
+      label: '❌ QR / Rác linh tinh',
+      source: 'Mẫu test ảnh không liên quan',
+      text: 'https://shopee.vn/khuyen-mai-soc\n'
+          'Nước tinh khiết Aquafina 500ml - HSD 2027'
+    ),
+  ];
+
   @override
   void initState() {
     super.initState();
-    _rawTextCtrl.addListener(_revalidateLive);
-    _cargoCtrl.addListener(_revalidateLive);
+    _rawTextCtrl.addListener(_onManualFieldChanged);
+    _companyCtrl.addListener(_onManualFieldChanged);
+    _addressCtrl.addListener(_onManualFieldChanged);
+    _phoneCtrl.addListener(_onManualFieldChanged);
+    _cargoCtrl.addListener(_onManualFieldChanged);
     _loadDrivers();
   }
 
   @override
   void dispose() {
-    _rawTextCtrl.removeListener(_revalidateLive);
-    _cargoCtrl.removeListener(_revalidateLive);
     _rawTextCtrl.dispose();
+    _companyCtrl.dispose();
+    _addressCtrl.dispose();
+    _phoneCtrl.dispose();
     _cargoCtrl.dispose();
     _weightCtrl.dispose();
     super.dispose();
@@ -67,11 +121,18 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
       final snap = await FleetApiService.getFleetSnapshot();
       if (mounted) {
         setState(() => _drivers = snap.fleet);
-        _revalidateLive();
+        if (_rawTextCtrl.text.trim().isNotEmpty) {
+          _revalidateLive();
+        }
       }
     } catch (_) {
-      // Validator & Backend đều tự đối chiếu theo 4 tài xế mặc định khi mạng chậm
+      // Bộ kiểm duyệt vẫn có sẵn 4 tài xế mặc định của kho khi mạng chậm
     }
+  }
+
+  void _onManualFieldChanged() {
+    if (_isApplyingProgrammaticUpdate) return;
+    _revalidateLive();
   }
 
   void _revalidateLive() {
@@ -87,35 +148,119 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
       drivers: _drivers,
       manualDriverId: _selectedDriverId,
       manualBranchCode: _selectedBranchCode,
+      manualCompanyName: _companyCtrl.text.trim(),
+      manualDeliveryAddress: _addressCtrl.text.trim(),
+      manualPhone: _phoneCtrl.text.trim(),
       manualCargoNote: _cargoCtrl.text.trim(),
     );
 
     setState(() => _validation = result);
   }
 
-  Future<void> _scanWithMlKit(ImageSource source) async {
-    if (!_supportsMlKit) {
-      _showSnack(
-        'Google ML Kit Camera chỉ chạy trên điện thoại Android/iOS. Bạn vẫn có thể nhập nhãn đơn hợp lệ vào ô bên dưới!',
-        isWarn: true,
-      );
+  /// Hàm xử lý tập trung dùng chung cho CẢ Camera Điện thoại, Camera Laptop, Ảnh có sẵn và Mẫu test!
+  void _applyScannedText(
+    String extracted,
+    String sourceType, {
+    String? imagePath,
+    bool isAutoScan = false,
+  }) {
+    final cleaned = extracted.trim();
+    if (cleaned.isEmpty) {
+      if (isAutoScan) return;
+      setState(() {
+        _capturedImagePath = imagePath;
+        _detectedSourceType = null;
+        _validation = const OcrOrderValidationResult(
+          isValid: false,
+          isBlockedNonOrder: true,
+          reason:
+              'Không đọc được chữ hoặc mã QR nào trong ảnh — không phải hóa đơn giao hàng. Hãy đưa phiếu lại gần hơn!',
+        );
+      });
+      _showSnack('❌ Không phát hiện chữ/QR hóa đơn trong ảnh!', isError: true);
       return;
     }
 
+    final check = OcrOrderValidator.analyze(
+      rawText: cleaned,
+      drivers: _drivers,
+    );
+
+    // Ở chế độ tự động quét liên tục trên Camera Laptop: nếu khung hình mờ chưa ra thông tin đơn thì tiếp tục quét ngầm
+    if (isAutoScan && !check.isValid && !check.isBlockedNonOrder && check.matchedSignals.isEmpty) {
+      return;
+    }
+
+    final matchedDriverInList = check.detectedDriverId != null &&
+        _drivers.any((d) => d.driverId == check.detectedDriverId);
+
+    _isApplyingProgrammaticUpdate = true;
+    try {
+      _rawTextCtrl.text = cleaned;
+
+      final inv = check.invoice;
+      if (inv != null && !check.isBlockedNonOrder) {
+        _companyCtrl.text = inv.companyName;
+        _addressCtrl.text = inv.deliveryAddress;
+        _phoneCtrl.text = inv.customerPhone;
+        _cargoCtrl.text = inv.cargoSummary;
+        _weightCtrl.text = inv.totalWeightKg
+            .toStringAsFixed(inv.totalWeightKg % 1 == 0 ? 0 : 1);
+      } else if (check.isBlockedNonOrder) {
+        _companyCtrl.clear();
+        _addressCtrl.clear();
+        _phoneCtrl.clear();
+        _cargoCtrl.clear();
+      }
+    } finally {
+      _isApplyingProgrammaticUpdate = false;
+    }
+
+    setState(() {
+      _capturedImagePath = imagePath;
+      _detectedSourceType = sourceType;
+      _validation = check;
+      if (check.isBlockedNonOrder) {
+        _selectedBranchCode = null;
+        _selectedDriverId = null;
+      } else {
+        _selectedBranchCode = check.detectedBranchCode;
+        _selectedDriverId = matchedDriverInList ? check.detectedDriverId : null;
+      }
+      // Nếu Camera Web tự động quét trúng hóa đơn hợp lệ -> khóa gọn khung kết quả ngay!
+      if (isAutoScan && check.isValid && _webCameraOpen) {
+        _webCameraOpen = false;
+      }
+    });
+
+    if (check.isValid) {
+      final filteredNote = check.ignoredLines.isNotEmpty
+          ? ' (đã lọc bỏ ${check.ignoredLines.length} dòng không liên quan)'
+          : '';
+      _showSnack('✅ Đã tổng hợp Hóa đơn từ $sourceType$filteredNote!');
+    } else if (!isAutoScan || check.isBlockedNonOrder) {
+      _showSnack('🚫 Từ chối: ${check.reason}', isError: true);
+    }
+  }
+
+  // ================= QUÉT CAMERA ĐIỆN THOẠI (GOOGLE ML KIT) =================
+  Future<void> _scanWithPhoneMlKit(
+    ImageSource source, {
+    CameraDevice preferredCameraDevice = CameraDevice.rear,
+  }) async {
     setState(() => _isScanning = true);
     try {
       final picked = await _picker.pickImage(
         source: source,
+        preferredCameraDevice: preferredCameraDevice,
         imageQuality: 85,
         maxWidth: 1600,
       );
       if (picked == null) return;
 
       final inputImage = InputImage.fromFilePath(picked.path);
-
-      // 1. Ưu tiên đọc mã QR / Barcode nếu nhãn thùng hàng có dán mã QR
       String extracted = '';
-      String sourceType = 'OCR Văn bản';
+      String sourceType = 'OCR Văn bản (Camera Điện thoại)';
 
       final barcodeScanner = BarcodeScanner();
       try {
@@ -124,7 +269,7 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
           final val = bc.rawValue?.trim() ?? '';
           if (val.isNotEmpty) {
             extracted = val;
-            sourceType = 'Mã QR / Barcode';
+            sourceType = 'Mã QR (Camera Điện thoại)';
             break;
           }
         }
@@ -132,7 +277,6 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
         await barcodeScanner.close();
       }
 
-      // 2. Nếu không có QR -> dùng Google ML Kit Text Recognition đọc chữ in / chữ viết tay trên mảnh giấy dán thùng
       if (extracted.isEmpty) {
         final textRecognizer = TextRecognizer(
           script: TextRecognitionScript.latin,
@@ -143,70 +287,14 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
               .split('\n')
               .map((line) => line.trim())
               .where((line) => line.isNotEmpty)
-              .join(' - ');
+              .join('\n');
         } finally {
           await textRecognizer.close();
         }
       }
 
       if (!mounted) return;
-
-      if (extracted.isEmpty) {
-        setState(() {
-          _capturedImagePath = picked.path;
-          _detectedSourceType = null;
-          _rawTextCtrl.clear();
-          _selectedBranchCode = null;
-          _selectedDriverId = null;
-          _validation = const OcrOrderValidationResult(
-            isValid: false,
-            isBlockedNonOrder: true,
-            reason:
-                'Không đọc được chữ hoặc mã QR nào trong ảnh — không phải nhãn đơn hàng. Hãy chụp lại rõ nét mảnh giấy dán thùng!',
-          );
-        });
-        _showSnack('❌ Không phát hiện chữ/QR đơn hàng trong ảnh vừa chụp!', isError: true);
-        return;
-      }
-
-      // 3. Kiểm duyệt chặt xem nội dung vừa quét có thực sự liên quan đến đơn hàng giao nguyên liệu cà phê không!
-      final check = OcrOrderValidator.analyze(
-        rawText: extracted,
-        drivers: _drivers,
-      );
-
-      final matchedDriverExistsInDropdown = check.detectedDriverId != null &&
-          _drivers.any((d) => d.driverId == check.detectedDriverId);
-
-      setState(() {
-        _capturedImagePath = picked.path;
-        _detectedSourceType = sourceType;
-        _rawTextCtrl.text = extracted;
-        _validation = check;
-
-        if (check.isBlockedNonOrder) {
-          _selectedBranchCode = null;
-          _selectedDriverId = null;
-        } else {
-          _selectedBranchCode = check.detectedBranchCode;
-          _selectedDriverId =
-              matchedDriverExistsInDropdown ? check.detectedDriverId : null;
-          if (check.detectedWeightKg != null && check.detectedWeightKg! > 0) {
-            _weightCtrl.text = check.detectedWeightKg!
-                .toStringAsFixed(check.detectedWeightKg! % 1 == 0 ? 0 : 1);
-          }
-          if (check.detectedCargoFromJson != null &&
-              check.detectedCargoFromJson!.isNotEmpty) {
-            _cargoCtrl.text = check.detectedCargoFromJson!;
-          }
-        }
-      });
-
-      if (check.isValid) {
-        _showSnack('✅ Đã xác thực nhãn đơn hàng ($sourceType)! Bấm Xác nhận để đẩy vào Lịch biểu.');
-      } else {
-        _showSnack('🚫 Từ chối: ${check.reason}', isError: true);
-      }
+      _applyScannedText(extracted, sourceType, imagePath: picked.path);
     } catch (e) {
       _showSnack('Lỗi quét ML Kit: $e', isError: true);
     } finally {
@@ -214,12 +302,43 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
     }
   }
 
+  // ================= QUÉT ẢNH TỪ FILE TRÊN LAPTOP (FLUTTER WEB) =================
+  Future<void> _scanImageOnLaptop() async {
+    setState(() => _isScanning = true);
+    try {
+      final picked = await _picker.pickImage(source: ImageSource.gallery);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      final result = await scanLaptopImageBytes(bytes);
+      if (!mounted) return;
+      if (result == null) {
+        _showSnack('Không đọc được ảnh vừa chọn trên Laptop.', isWarn: true);
+        return;
+      }
+      _applyScannedText(result.text, result.sourceType);
+    } catch (e) {
+      _showSnack('Lỗi nhận diện ảnh trên Laptop: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _isScanning = false);
+    }
+  }
+
   void _clearCurrentScan() {
+    _isApplyingProgrammaticUpdate = true;
+    try {
+      _rawTextCtrl.clear();
+      _companyCtrl.clear();
+      _addressCtrl.clear();
+      _phoneCtrl.clear();
+      _cargoCtrl.clear();
+      _weightCtrl.text = '180';
+    } finally {
+      _isApplyingProgrammaticUpdate = false;
+    }
+
     setState(() {
       _capturedImagePath = null;
       _detectedSourceType = null;
-      _rawTextCtrl.clear();
-      _cargoCtrl.clear();
       _selectedBranchCode = null;
       _selectedDriverId = null;
       _validation = null;
@@ -233,42 +352,54 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
       drivers: _drivers,
       manualDriverId: _selectedDriverId,
       manualBranchCode: _selectedBranchCode,
+      manualCompanyName: _companyCtrl.text.trim(),
+      manualDeliveryAddress: _addressCtrl.text.trim(),
+      manualPhone: _phoneCtrl.text.trim(),
       manualCargoNote: _cargoCtrl.text.trim(),
     );
 
     setState(() => _validation = check);
-    if (!check.isValid) {
+    if (!check.isValid || check.invoice == null) {
       _showSnack('🚫 Không thể xác nhận: ${check.reason}', isError: true);
       return;
     }
 
+    final inv = check.invoice!;
     setState(() => _isSubmitting = true);
     try {
-      final weight = double.tryParse(_weightCtrl.text.trim().replaceAll(',', '.'));
+      final weight =
+          double.tryParse(_weightCtrl.text.trim().replaceAll(',', '.')) ??
+              inv.totalWeightKg;
+
       final res = await FleetApiService.pushOcrScannedOrder(
         rawText: raw,
-        driverId: _selectedDriverId ?? check.detectedDriverId,
-        branchCode: _selectedBranchCode ?? check.detectedBranchCode,
+        driverId: _selectedDriverId ?? inv.driverId,
+        branchCode: _selectedBranchCode ?? inv.branchCode,
+        customerName:
+            _companyCtrl.text.trim().isNotEmpty ? _companyCtrl.text.trim() : inv.companyName,
+        deliveryAddress:
+            _addressCtrl.text.trim().isNotEmpty ? _addressCtrl.text.trim() : inv.deliveryAddress,
+        customerPhone:
+            _phoneCtrl.text.trim().isNotEmpty ? _phoneCtrl.text.trim() : inv.customerPhone,
         cargoDescription:
-            _cargoCtrl.text.trim().isEmpty ? null : _cargoCtrl.text.trim(),
+            _cargoCtrl.text.trim().isNotEmpty ? _cargoCtrl.text.trim() : inv.cargoSummary,
         cargoWeightKg: weight,
         scannedBy: widget.session.displayName,
       );
 
       if (!mounted) return;
+      _clearCurrentScan();
       setState(() {
         _recentPushes.insert(0, res);
-        _rawTextCtrl.clear();
-        _cargoCtrl.clear();
-        _capturedImagePath = null;
-        _detectedSourceType = null;
-        _selectedBranchCode = null;
-        _selectedDriverId = null;
-        _validation = null;
       });
       _showSnack('🎉 ${res.message}');
+
+      // Nếu đang bật tự động quét trên Web -> mở sẵn Camera cho thùng tiếp theo
+      if (_autoScanEnabled && supportsLaptopWebCamera) {
+        setState(() => _webCameraOpen = true);
+      }
     } catch (e) {
-      _showSnack('Backend từ chối đơn: $e', isError: true);
+      _showSnack('Backend từ chối hóa đơn: $e', isError: true);
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -294,6 +425,7 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
   @override
   Widget build(BuildContext context) {
     final canSubmit = !_isSubmitting && (_validation?.isValid == true);
+    final ignoredLines = _validation?.ignoredLines ?? const <String>[];
 
     return Scaffold(
       backgroundColor: const Color(0xFFF1F5F9),
@@ -305,9 +437,11 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
               widget.session.displayName,
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
-            const Text(
-              'Quản lý Kho • Quét nhãn đơn (ML Kit OCR / QR)',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
+            Text(
+              supportsLaptopWebCamera
+                  ? 'Quản lý Kho • Camera Laptop & Bộ khung Hóa đơn OCR'
+                  : 'Quản lý Kho • Camera Điện thoại & Bộ khung Hóa đơn OCR',
+              style: const TextStyle(fontSize: 11.5, color: Colors.white70),
             ),
           ],
         ),
@@ -326,11 +460,11 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         children: [
-          // 1. Khối nút mở Camera / Thư viện quét ML Kit
+          // 1. KHỐI CAMERA QUÉT TỰ ĐỘNG (ÁP DỤNG ĐỒNG BỘ CHO CẢ CAMERA ĐIỆN THOẠI & CAMERA LAPTOP)
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(15),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
                 colors: [Color(0xFF0B2434), Color(0xFF00695C)],
@@ -342,57 +476,192 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  '📷 Quét nhãn thùng nguyên liệu cà phê',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                  ),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        '📷 Quét Hóa đơn / Nhãn thùng hàng (Tự động)',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    FilterChip(
+                      label: Text(
+                        _autoScanEnabled ? 'Tự động: BẬT' : 'Tự động: Tắt',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: _autoScanEnabled
+                              ? const Color(0xFF0B2434)
+                              : Colors.white,
+                        ),
+                      ),
+                      selected: _autoScanEnabled,
+                      selectedColor: const Color(0xFF2DD4BF),
+                      backgroundColor: Colors.white12,
+                      side: const BorderSide(color: Colors.white38),
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (v) => setState(() => _autoScanEnabled = v),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Hệ thống tự kiểm duyệt nhãn hợp lệ (gồm Chi nhánh Q.9/Q.1/Q.12 + Tài xế hoặc nguyên liệu) và tự động từ chối ảnh/QR không liên quan đến đơn hàng.',
-                  style: TextStyle(color: Colors.white70, fontSize: 12.5),
+                  'Tự động đọc OCR / QR từ Camera Điện thoại hoặc Webcam Laptop → lọc bỏ dòng rác → tổng hợp vào Bộ khung Hóa đơn (bắt buộc có đủ Quận giao + Tên tài xế).',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
+
+                // Bộ 2 nút chuyển đổi qua lại: 💻 Camera Laptop <-> 📱 Camera Điện thoại + 🖼️ Ảnh
                 Row(
                   children: [
                     Expanded(
                       child: FilledButton.icon(
                         onPressed: _isScanning
                             ? null
-                            : () => _scanWithMlKit(ImageSource.camera),
+                            : () {
+                                if (supportsLaptopWebCamera) {
+                                  setState(() {
+                                    if (_webCameraOpen &&
+                                        _activeCameraMode == 'laptop') {
+                                      _webCameraOpen = false;
+                                    } else {
+                                      _activeCameraMode = 'laptop';
+                                      _webCameraOpen = true;
+                                    }
+                                  });
+                                } else if (_supportsMobileMlKit) {
+                                  setState(() => _activeCameraMode = 'laptop');
+                                  _scanWithPhoneMlKit(
+                                    ImageSource.camera,
+                                    preferredCameraDevice: CameraDevice.front,
+                                  );
+                                }
+                              },
                         style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF00C4A7),
-                          foregroundColor: const Color(0xFF0B2434),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          backgroundColor:
+                              (_webCameraOpen && _activeCameraMode == 'laptop')
+                                  ? const Color(0xFFEF4444)
+                                  : _activeCameraMode == 'laptop'
+                                      ? const Color(0xFF00C4A7)
+                                      : const Color(0xFF1E3A4C),
+                          foregroundColor:
+                              (_webCameraOpen && _activeCameraMode == 'laptop')
+                                  ? Colors.white
+                                  : _activeCameraMode == 'laptop'
+                                      ? const Color(0xFF0B2434)
+                                      : Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 11,
+                          ),
                         ),
-                        icon: const Icon(Icons.camera_alt_rounded, size: 19),
-                        label: const Text(
-                          'Mở Camera quét',
-                          style: TextStyle(fontWeight: FontWeight.w800),
+                        icon: Icon(
+                          (_webCameraOpen && _activeCameraMode == 'laptop')
+                              ? Icons.videocam_off_rounded
+                              : Icons.laptop_mac_rounded,
+                          size: 17,
+                        ),
+                        label: Text(
+                          (_webCameraOpen && _activeCameraMode == 'laptop')
+                              ? 'Tắt Cam Laptop'
+                              : 'Cam Laptop',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12.5,
+                          ),
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    OutlinedButton.icon(
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _isScanning
+                            ? null
+                            : () {
+                                if (_supportsMobileMlKit) {
+                                  setState(() => _activeCameraMode = 'phone');
+                                  _scanWithPhoneMlKit(
+                                    ImageSource.camera,
+                                    preferredCameraDevice: CameraDevice.rear,
+                                  );
+                                } else if (supportsLaptopWebCamera) {
+                                  setState(() {
+                                    if (_webCameraOpen &&
+                                        _activeCameraMode == 'phone') {
+                                      _webCameraOpen = false;
+                                    } else {
+                                      _activeCameraMode = 'phone';
+                                      _webCameraOpen = true;
+                                    }
+                                  });
+                                }
+                              },
+                        style: FilledButton.styleFrom(
+                          backgroundColor:
+                              (_webCameraOpen && _activeCameraMode == 'phone')
+                                  ? const Color(0xFFEF4444)
+                                  : _activeCameraMode == 'phone'
+                                      ? const Color(0xFF00C4A7)
+                                      : const Color(0xFF1E3A4C),
+                          foregroundColor:
+                              (_webCameraOpen && _activeCameraMode == 'phone')
+                                  ? Colors.white
+                                  : _activeCameraMode == 'phone'
+                                      ? const Color(0xFF0B2434)
+                                      : Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 11,
+                          ),
+                        ),
+                        icon: Icon(
+                          (_webCameraOpen && _activeCameraMode == 'phone')
+                              ? Icons.videocam_off_rounded
+                              : Icons.phone_android_rounded,
+                          size: 17,
+                        ),
+                        label: Text(
+                          (_webCameraOpen && _activeCameraMode == 'phone')
+                              ? 'Tắt Cam ĐT'
+                              : 'Cam Điện thoại',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12.5,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
                       onPressed: _isScanning
                           ? null
-                          : () => _scanWithMlKit(ImageSource.gallery),
+                          : () {
+                              if (supportsLaptopWebCamera) {
+                                _scanImageOnLaptop();
+                              } else if (_supportsMobileMlKit) {
+                                _scanWithPhoneMlKit(ImageSource.gallery);
+                              }
+                            },
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.white,
                         side: const BorderSide(color: Colors.white54),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
+                          horizontal: 11,
+                          vertical: 11,
                         ),
+                        minimumSize: Size.zero,
                       ),
-                      icon: const Icon(Icons.photo_library_outlined, size: 18),
-                      label: const Text('Ảnh sẵn'),
+                      child: const Icon(Icons.photo_library_outlined, size: 19),
                     ),
                   ],
                 ),
+
                 if (_isScanning) ...[
                   const SizedBox(height: 10),
                   const LinearProgressIndicator(
@@ -400,248 +669,471 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                     backgroundColor: Colors.white24,
                   ),
                 ],
+
+                // Khung Camera trực tiếp trên Web (tự chuyển đổi mượt giữa Camera Laptop ↔ Camera Điện thoại / Camera sau)
+                if (supportsLaptopWebCamera && _webCameraOpen) ...[
+                  const SizedBox(height: 12),
+                  LaptopCameraScannerView(
+                    autoScan: _autoScanEnabled,
+                    cameraMode: _activeCameraMode,
+                    onScanResult: (text, src, {required bool isAuto}) {
+                      _applyScannedText(text, src, isAutoScan: isAuto);
+                    },
+                    onError: (msg) => _showSnack(msg, isWarn: true),
+                    onClose: () => setState(() => _webCameraOpen = false),
+                  ),
+                ],
+
+                // Hàng chip mẫu test nhanh nhiều trường hợp (kiểm chứng lọc rác, thiếu tài xế, rác)
+                const SizedBox(height: 12),
+                const Text(
+                  '🧪 Trường hợp test nhanh (kiểm chứng lọc rác & bắt buộc Quận + Tài xế):',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final sc in _quickTestScenarios)
+                      ActionChip(
+                        label: Text(
+                          sc.label,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                        backgroundColor: Colors.white.withValues(alpha: 0.92),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _applyScannedText(sc.text, sc.source),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
 
           const SizedBox(height: 14),
 
-          // 2. Ảnh vừa chụp, Khung kiểm duyệt hợp lệ & Form xác nhận đẩy vào PostgreSQL
+          // 2. BỘ KHUNG CHI TIẾT HÓA ĐƠN GIAO HÀNG (STRUCTURED INVOICE FRAME)
           Container(
-            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: _validation == null
-                    ? const Color(0xFFE2E8F0)
+                    ? const Color(0xFFCBD5E1)
                     : _validation!.isValid
-                        ? const Color(0xFF6EE7B7)
-                        : const Color(0xFFFCA5A5),
-                width: _validation == null ? 1 : 1.5,
+                        ? const Color(0xFF10B981)
+                        : const Color(0xFFEF4444),
+                width: _validation == null ? 1 : 1.6,
               ),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x0E0F172A),
+                  blurRadius: 12,
+                  offset: Offset(0, 4),
+                ),
+              ],
             ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Kết quả nhận diện & Kiểm duyệt đơn',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14.5,
+                // Đầu phiếu Hóa đơn
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  color: _validation == null
+                      ? const Color(0xFFF8FAFC)
+                      : _validation!.isValid
+                          ? const Color(0xFFECFDF5)
+                          : const Color(0xFFFEF2F2),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.receipt_long_rounded,
+                        size: 20,
+                        color: _validation == null
+                            ? const Color(0xFF0F172A)
+                            : _validation!.isValid
+                                ? const Color(0xFF059669)
+                                : const Color(0xFFDC2626),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'CHI TIẾT HÓA ĐƠN GIAO NGUYÊN LIỆU',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w900,
+                                fontSize: 13.5,
+                                color: Color(0xFF0F172A),
+                              ),
+                            ),
+                            Text(
+                              _validation?.invoice?.orderCodeHint != null
+                                  ? 'Mã phiếu: ${_validation!.invoice!.orderCodeHint} • ${_detectedSourceType ?? ""}'
+                                  : _detectedSourceType != null
+                                      ? 'Nguồn: $_detectedSourceType'
+                                      : 'Quét Camera hoặc chọn ảnh để tự điền khung hóa đơn',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: Color(0xFF64748B),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                    if (_detectedSourceType != null) ...[
-                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
+                          horizontal: 9,
+                          vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          color: _validation?.isValid == true
-                              ? const Color(0xFFE6F7F4)
-                              : const Color(0xFFFEF2F2),
+                          color: _validation == null
+                              ? const Color(0xFFE2E8F0)
+                              : _validation!.isValid
+                                  ? const Color(0xFF059669)
+                                  : const Color(0xFFDC2626),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          _detectedSourceType!,
+                          _validation == null
+                              ? 'CHỜ QUÉT'
+                              : _validation!.isValid
+                                  ? 'HỢP LỆ'
+                                  : 'TỪ CHỐI',
                           style: TextStyle(
-                            color: _validation?.isValid == true
-                                ? const Color(0xFF00796B)
-                                : const Color(0xFFB91C1C),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
+                            color: _validation == null
+                                ? const Color(0xFF475569)
+                                : Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
                       ),
                     ],
-                  ],
-                ),
-
-                if (_capturedImagePath != null && !kIsWeb) ...[
-                  const SizedBox(height: 10),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: Image.file(
-                      File(_capturedImagePath!),
-                      height: 140,
-                      width: double.infinity,
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                ],
-
-                // Khung báo kết quả kiểm duyệt hợp lệ / từ chối ảnh linh tinh
-                if (_validation != null) ...[
-                  const SizedBox(height: 10),
-                  _buildValidationBanner(_validation!),
-                ],
-
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _rawTextCtrl,
-                  maxLines: 3,
-                  decoration: InputDecoration(
-                    labelText: 'Nội dung quét từ nhãn giấy / QR *',
-                    hintText:
-                        'VD: Tài xế Hùng - Quận 9 - 30kg hạt Arabica, 10 thùng sữa tươi',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    isDense: true,
                   ),
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<int?>(
-                        key: ValueKey<int?>(_selectedDriverId),
-                        initialValue: _selectedDriverId,
-                        isExpanded: true,
+
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_capturedImagePath != null && !kIsWeb) ...[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.file(
+                            File(_capturedImagePath!),
+                            height: 130,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+
+                      if (_validation != null) ...[
+                        _buildValidationBanner(_validation!),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // Ô 1: Tên Công ty / Quán cà phê nhận hàng
+                      TextField(
+                        controller: _companyCtrl,
                         decoration: InputDecoration(
-                          labelText: 'Tài xế (tự nhận)',
+                          labelText: 'Tên Công ty / Quán cà phê nhận *',
+                          prefixIcon: const Icon(Icons.storefront_outlined, size: 19),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                           ),
                           isDense: true,
                         ),
-                        items: [
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text('Tự nhận theo nhãn'),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Ô 2 & 3: Quận giao hàng + Tài xế phụ trách (BẮT BUỘC ĐỦ CẢ 2!)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String?>(
+                              key: ValueKey<String?>(_selectedBranchCode),
+                              initialValue: _selectedBranchCode,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: 'Quận giao *',
+                                prefixIcon: const Icon(Icons.location_city_outlined, size: 18),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                isDense: true,
+                              ),
+                              items: const [
+                                DropdownMenuItem<String?>(
+                                  value: null,
+                                  child: Text('Chưa nhận diện'),
+                                ),
+                                DropdownMenuItem<String?>(
+                                  value: 'Q9',
+                                  child: Text('Quận 9'),
+                                ),
+                                DropdownMenuItem<String?>(
+                                  value: 'Q1',
+                                  child: Text('Quận 1'),
+                                ),
+                                DropdownMenuItem<String?>(
+                                  value: 'Q12',
+                                  child: Text('Quận 12'),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                setState(() => _selectedBranchCode = v);
+                                _revalidateLive();
+                              },
+                            ),
                           ),
-                          ..._drivers.map(
-                            (d) => DropdownMenuItem<int?>(
-                              value: d.driverId,
-                              child: Text(
-                                d.driverName,
-                                overflow: TextOverflow.ellipsis,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButtonFormField<int?>(
+                              key: ValueKey<int?>(_selectedDriverId),
+                              initialValue: _selectedDriverId,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: 'Tài xế giao *',
+                                prefixIcon: const Icon(Icons.badge_outlined, size: 18),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                isDense: true,
+                              ),
+                              items: [
+                                const DropdownMenuItem<int?>(
+                                  value: null,
+                                  child: Text('Chưa có tài xế'),
+                                ),
+                                ..._drivers.map(
+                                  (d) => DropdownMenuItem<int?>(
+                                    value: d.driverId,
+                                    child: Text(
+                                      d.driverName,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                setState(() => _selectedDriverId = v);
+                                _revalidateLive();
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Ô 4: Địa chỉ giao hàng chi tiết
+                      TextField(
+                        controller: _addressCtrl,
+                        decoration: InputDecoration(
+                          labelText: 'Địa chỉ giao hàng chi tiết',
+                          prefixIcon: const Icon(Icons.location_on_outlined, size: 19),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Ô 5 & 6: SĐT liên hệ + Tổng khối lượng
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: _phoneCtrl,
+                              keyboardType: TextInputType.phone,
+                              decoration: InputDecoration(
+                                labelText: 'SĐT liên hệ',
+                                prefixIcon: const Icon(Icons.phone_outlined, size: 18),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: _weightCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              decoration: InputDecoration(
+                                labelText: 'Tổng Kg',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                isDense: true,
                               ),
                             ),
                           ),
                         ],
-                        onChanged: (v) {
-                          setState(() => _selectedDriverId = v);
-                          _revalidateLive();
-                        },
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: DropdownButtonFormField<String?>(
-                        key: ValueKey<String?>(_selectedBranchCode),
-                        initialValue: _selectedBranchCode,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: 'Chi nhánh (tự nhận)',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          isDense: true,
-                        ),
-                        items: const [
-                          DropdownMenuItem<String?>(
-                            value: null,
-                            child: Text('Tự nhận theo nhãn'),
-                          ),
-                          DropdownMenuItem<String?>(
-                            value: 'Q9',
-                            child: Text('Quận 9'),
-                          ),
-                          DropdownMenuItem<String?>(
-                            value: 'Q1',
-                            child: Text('Quận 1'),
-                          ),
-                          DropdownMenuItem<String?>(
-                            value: 'Q12',
-                            child: Text('Quận 12'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          setState(() => _selectedBranchCode = v);
-                          _revalidateLive();
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 2,
-                      child: TextField(
+                      const SizedBox(height: 10),
+
+                      // Ô 7: Danh sách nguyên liệu cà phê đã lọc sạch dòng rác
+                      TextField(
                         controller: _cargoCtrl,
+                        maxLines: 2,
                         decoration: InputDecoration(
-                          labelText: 'Ghi chú nguyên liệu (tùy chọn)',
+                          labelText: 'Nguyên liệu giao (đã lọc sạch dòng không liên quan)',
+                          prefixIcon: const Icon(Icons.coffee_outlined, size: 19),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
                           ),
                           isDense: true,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _weightCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: 'Kg',
-                          border: OutlineInputBorder(
+
+                      // Khối hiển thị các dòng không liên quan đã tự động loại bỏ khỏi Hóa đơn
+                      if (ignoredLines.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
                             borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
-                          isDense: true,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '🧹 Đã tự động lọc bỏ ${ignoredLines.length} dòng không liên quan:',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF475569),
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 5,
+                                children: ignoredLines
+                                    .map(
+                                      (line) => Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFE2E8F0),
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          line,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: Color(0xFF64748B),
+                                            decoration: TextDecoration.lineThrough,
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: canSubmit ? _pushOrderToDatabase : null,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF00A88F),
-                      disabledBackgroundColor: const Color(0xFFCBD5E1),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                    ),
-                    icon: _isSubmitting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
+                      ],
+
+                      // Văn bản gốc quét được từ Camera (bọc trong Material riêng để không bị lỗi ListTile DecoratedBox!)
+                      const SizedBox(height: 6),
+                      Material(
+                        color: Colors.transparent,
+                        child: ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text(
+                            'Xem / nhập tay văn bản gốc từ Camera OCR / QR',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF475569),
                             ),
-                          )
-                        : Icon(
-                            canSubmit
-                                ? Icons.cloud_upload_outlined
-                                : Icons.block_rounded,
-                            size: 19,
                           ),
-                    label: Text(
-                      _isSubmitting
-                          ? 'Đang đẩy đơn lên hệ thống...'
-                          : canSubmit
-                              ? 'Xác nhận đẩy đơn vào Lịch biểu hôm nay'
-                              : 'Cần quét đúng nhãn đơn hàng để xác nhận',
-                      style: const TextStyle(fontWeight: FontWeight.w800),
-                    ),
+                          children: [
+                            TextField(
+                              controller: _rawTextCtrl,
+                              maxLines: 4,
+                              decoration: InputDecoration(
+                                hintText:
+                                    'Dán hoặc gõ văn bản nhãn hóa đơn nhiều dòng để kiểm thử...',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                isDense: true,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: canSubmit ? _pushOrderToDatabase : null,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF00A88F),
+                            disabledBackgroundColor: const Color(0xFFCBD5E1),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                          ),
+                          icon: _isSubmitting
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Icon(
+                                  canSubmit
+                                      ? Icons.cloud_upload_outlined
+                                      : Icons.block_rounded,
+                                  size: 19,
+                                ),
+                          label: Text(
+                            _isSubmitting
+                                ? 'Đang lưu Hóa đơn lên PostgreSQL...'
+                                : canSubmit
+                                    ? 'Xác nhận lưu Hóa đơn vào Lịch biểu hôm nay'
+                                    : 'Cần đủ Quận giao & Tên tài xế hợp lệ',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -650,9 +1142,9 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
 
           const SizedBox(height: 16),
 
-          // 3. Lịch sử các đơn vừa quét trong ca
+          // 3. LỊCH SỬ HÓA ĐƠN VỪA QUÉT TRONG CA
           Text(
-            'Đơn vừa quét trong ca (${_recentPushes.length})',
+            'Hóa đơn vừa lưu trong ca (${_recentPushes.length})',
             style: const TextStyle(
               fontWeight: FontWeight.w800,
               fontSize: 15,
@@ -669,7 +1161,7 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                 border: Border.all(color: const Color(0xFFE2E8F0)),
               ),
               child: const Text(
-                'Chưa có đơn nào được quét trong phiên này. Sau khi xác nhận, đơn sẽ hiện tức thì trên Lịch biểu Web và App Tài xế.',
+                'Chưa có hóa đơn nào được xác nhận trong ca này. Khi xác nhận thành công, hóa đơn sẽ xuất hiện ngay trên Lịch biểu Web & App Tài xế.',
                 style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
               ),
             )
@@ -717,6 +1209,17 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                         ),
                       ],
                     ),
+                    if (item.customerName.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '🏢 ${item.customerName}${item.deliveryAddress.isNotEmpty ? " — ${item.deliveryAddress}" : ""}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF475569),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 4),
                     Text(
                       '☕ ${item.cargoDescription} (${item.cargoWeightKg.toStringAsFixed(0)} kg)',
@@ -805,26 +1308,26 @@ class _ManagerOcrShellScreenState extends State<ManagerOcrShellScreen> {
                   .toList(),
             ),
           ],
-          if (!isOk) ...[
-            const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: _clearCurrentScan,
-                style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFFB91C1C),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                icon: const Icon(Icons.cleaning_services_outlined, size: 15),
-                label: const Text(
-                  'Xóa & Quét lại',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _clearCurrentScan,
+              style: TextButton.styleFrom(
+                foregroundColor: isOk
+                    ? const Color(0xFF047857)
+                    : const Color(0xFFB91C1C),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+              label: Text(
+                isOk ? 'Làm mới khung' : 'Xóa & Quét lại',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
               ),
             ),
-          ],
+          ),
         ],
       ),
     );

@@ -103,6 +103,23 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               keyboardType: TextInputType.url,
             ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final preset in const [
+                  'http://localhost:5296',
+                  'https://localhost:7231',
+                  'http://10.0.2.2:5296',
+                ])
+                  ActionChip(
+                    label: Text(preset, style: const TextStyle(fontSize: 11.5)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => controller.text = preset,
+                  ),
+              ],
+            ),
           ],
         ),
         actions: [

@@ -227,6 +227,9 @@ class FleetApiService {
     required String rawText,
     int? driverId,
     String? branchCode,
+    String? customerName,
+    String? deliveryAddress,
+    String? customerPhone,
     String? cargoDescription,
     double? cargoWeightKg,
     String? scannedBy,
@@ -238,6 +241,12 @@ class FleetApiService {
         'rawText': rawText,
         'driverId': ?driverId,
         if (branchCode != null && branchCode.isNotEmpty) 'branchCode': branchCode,
+        if (customerName != null && customerName.isNotEmpty)
+          'customerName': customerName,
+        if (deliveryAddress != null && deliveryAddress.isNotEmpty)
+          'deliveryAddress': deliveryAddress,
+        if (customerPhone != null && customerPhone.isNotEmpty)
+          'customerPhone': customerPhone,
         if (cargoDescription != null && cargoDescription.isNotEmpty)
           'cargoDescription': cargoDescription,
         if (cargoWeightKg != null && cargoWeightKg > 0)

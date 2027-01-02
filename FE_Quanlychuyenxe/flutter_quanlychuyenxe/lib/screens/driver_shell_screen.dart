@@ -48,6 +48,15 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
       onLiveTrackingUpdate: (update) {
         if (!mounted) return;
         if (_myMember?.activeTripId == update.tripId) {
+          // Cập nhật ngay thanh thông báo Android dù app đang thu nhỏ ở chế độ nền (paused)
+          final dest = update.nextStopName ??
+              _myMember?.destinationBranchName ??
+              'Chi nhánh cà phê';
+          DeliveryNotificationService.instance.showOrUpdateLiveProgress(
+            update: update,
+            destinationLabel: dest,
+            isRealGpsMode: false,
+          );
           setState(() => _latestLiveUpdate = update);
         }
       },
@@ -69,6 +78,7 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
   }
 
   Future<void> _bootstrap() async {
+    await DeliveryNotificationService.instance.initialize();
     await _loadFleetForMe();
     await _signalR.connect(tripId: _myMember?.activeTripId);
   }
@@ -96,6 +106,27 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
       });
       if (me?.activeTripId != null) {
         await _signalR.joinTripGroup(me!.activeTripId!);
+      }
+      // Ngay khi vừa mở app: nếu chuyến đang giao -> bật ngay thông báo Live ETA kiểu Xanh SM trên thanh trạng thái Android!
+      if (me != null && me.isInTransit) {
+        if (_latestLiveUpdate != null) {
+          final dest = _latestLiveUpdate!.nextStopName ??
+              me.destinationBranchName ??
+              'Chi nhánh cà phê';
+          await DeliveryNotificationService.instance.showOrUpdateLiveProgress(
+            update: _latestLiveUpdate!,
+            destinationLabel: dest,
+            isRealGpsMode: false,
+            force: true,
+          );
+        } else {
+          await DeliveryNotificationService.instance.showFromMemberSnapshot(
+            member: me,
+            isRealGpsMode: false,
+          );
+        }
+      } else if (me != null && !me.isInTransit) {
+        await DeliveryNotificationService.instance.cancelProgressNotification();
       }
     } catch (e) {
       if (mounted) {

@@ -1,12 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
-import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_vector_tiles/flutter_map_vector_tiles.dart' as vt;
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 import '../config/api_config.dart';
 import '../models/fleet_models.dart';
 
@@ -16,18 +13,25 @@ class MobileMapStyleItem {
     required this.id,
     required this.label,
     required this.subtitle,
+    this.vectorStyleUrl,
+    this.isDark = false,
   });
 
   final String id;
   final String label;
   final String subtitle;
+  final String? vectorStyleUrl;
+  final bool isDark;
+
+  bool get isVector => vectorStyleUrl != null;
 }
 
 const List<MobileMapStyleItem> kMobileMapStyles = [
   MobileMapStyleItem(
     id: 'osm_liberty',
     label: '🎨 OSM Hiện đại',
-    subtitle: 'Giống hệt Web (Vector sắc nét + tên đường VN)',
+    subtitle: 'Vector OpenFreeMap sắc nét y chang Web + tên đường VN',
+    vectorStyleUrl: 'https://tiles.openfreemap.org/styles/liberty',
   ),
   MobileMapStyleItem(
     id: 'osm_full_poi',
@@ -37,17 +41,21 @@ const List<MobileMapStyleItem> kMobileMapStyles = [
   MobileMapStyleItem(
     id: 'osm_positron',
     label: '✨ OSM Tối giản',
-    subtitle: 'Nền sáng gọn nhẹ, làm nổi bật vệt kẹt xe',
+    subtitle: 'Nền Vector sáng gọn nhẹ, làm nổi bật vệt kẹt xe',
+    vectorStyleUrl: 'https://tiles.openfreemap.org/styles/positron',
   ),
   MobileMapStyleItem(
     id: 'osm_bright',
     label: '☀️ OSM Sắc nét',
-    subtitle: 'Tương phản cao, dễ nhìn ngoài trời nắng',
+    subtitle: 'Nền Vector tương phản cao, dễ nhìn ngoài trời nắng',
+    vectorStyleUrl: 'https://tiles.openfreemap.org/styles/bright',
   ),
   MobileMapStyleItem(
     id: 'osm_dark',
     label: '🌙 OSM Ban đêm',
-    subtitle: 'Nền tối dịu mắt khi giao hàng buổi tối',
+    subtitle: 'Nền Vector tối dịu mắt khi giao hàng buổi tối',
+    vectorStyleUrl: 'https://tiles.openfreemap.org/styles/dark',
+    isDark: true,
   ),
   MobileMapStyleItem(
     id: 'esri',
@@ -72,15 +80,6 @@ class MapStopPinData {
   final bool done;
   final String? title;
   final String? address;
-
-  Map<String, dynamic> toJson() => {
-        'lat': lat,
-        'lng': lng,
-        'label': label,
-        'done': done,
-        'title': ?title,
-        'address': ?address,
-      };
 }
 
 class MapAmbientCarData {
@@ -97,14 +96,6 @@ class MapAmbientCarData {
   final String emoji;
   final bool isJam;
   final bool isSlow;
-
-  Map<String, dynamic> toJson() => {
-        'lat': lat,
-        'lng': lng,
-        'emoji': emoji,
-        'jam': isJam,
-        'slow': isSlow,
-      };
 }
 
 class OsmLiveMapController {
@@ -125,12 +116,15 @@ class OsmLiveMapController {
   }
 
   void reload() {
-    _state?._reloadWebMap();
+    _state?._reloadCurrentVectorStyle();
   }
 }
 
-/// Bản đồ Live ETA độc lập nằm hoàn toàn trong Flutter FE (tài nguyên assets/mobile_map.html).
-/// Chỉ gọi đúng REST API /api/map-proxy/* từ Backend MVC để lấy dữ liệu lưu lượng TomTom & OSM.
+/// Bản đồ Live ETA 100% Native Flutter (flutter_map 8 + flutter_map_vector_tiles):
+/// - Dựng trực tiếp bản đồ Vector OpenFreeMap (Liberty / Positron / Bright / Dark) trên GPU Impeller của Flutter
+///   (giống hệt giao diện trên Web, KHÔNG dùng WebView nên tuyệt đối không bị lỗi màn hình xám WebGL trên điện thoại Android!).
+/// - Phủ trực tiếp lớp Lưu lượng giao thông thật TomTom API (/api/map-proxy/tomtom/traffic/...) từ Backend MVC.
+/// - Có sẵn nền dự phòng tức thì qua Proxy OSM của Backend MVC & Esri nên không bao giờ trơ nền trắng/xám.
 class OsmLiveMapView extends StatefulWidget {
   const OsmLiveMapView({
     super.key,
@@ -176,361 +170,307 @@ class OsmLiveMapView extends StatefulWidget {
 }
 
 class _OsmLiveMapViewState extends State<OsmLiveMapView> {
-  final MapController _fallbackMapController = MapController();
-  WebViewController? _webController;
+  final MapController _mapController = MapController();
 
-  bool _webReady = false;
-  bool _webViewFailed = false;
-  Timer? _webReadyWatchdog;
-  String _lastSyncedRouteKey = '';
+  // Dùng NetworkTileProvider an toàn: tắt abortObsoleteRequests & bật silenceExceptions
+  // để triệt tiêu 100% lỗi browser_client.dart:351 trên Edge/Chrome Web và lỗi mạng chập chờn 3G!
+  late final TileProvider _safeTileProvider = NetworkTileProvider(
+    silenceExceptions: true,
+    abortObsoleteRequests: false,
+  );
+
+  // Cache các Vector Style đã tải theo styleId để đổi nền bản đồ tức thì 0ms
+  final Map<String, vt.Style> _loadedVectorStyles = {};
+  final Set<String> _loadingStyleIds = {};
+  final Set<String> _failedStyleIds = {};
+
+  bool _hasBeenVisible = false;
+  bool _mapReady = false;
   bool _pendingFitRoute = false;
   ({double lat, double lng, double zoom})? _pendingMoveTo;
 
-  bool get _supportsMobileWebView =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS);
-
-  bool get _useWebView => _supportsMobileWebView && !_webViewFailed;
+  MobileMapStyleItem get _currentStyleItem {
+    for (final s in kMobileMapStyles) {
+      if (s.id == widget.mapStyleId) return s;
+    }
+    return kMobileMapStyles.first;
+  }
 
   @override
   void initState() {
     super.initState();
     widget.controller._attach(this);
-    // Chỉ khởi tạo WebView khi Tab Bản đồ thực sự hiển thị để tránh lỗi canvas WebGL 0x0 trong IndexedStack!
-    if (_useWebView && widget.isVisible) {
-      _initWebView();
+    // Chỉ nạp bản đồ khi Tab Bản đồ thực sự được mở (không tranh băng thông với Tab Đơn hôm nay lúc mới đăng nhập!)
+    if (widget.isVisible) {
+      _hasBeenVisible = true;
+      _ensureVectorStyleLoaded(_currentStyleItem);
     }
-  }
-
-  @override
-  void dispose() {
-    _webReadyWatchdog?.cancel();
-    widget.controller._detach(this);
-    super.dispose();
-  }
-
-  void _initWebView() {
-    if (_webController != null) return;
-    final controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(const Color(0xFFE5ECEA))
-      ..addJavaScriptChannel(
-        'CafeFleetBridge',
-        onMessageReceived: _handleJsBridgeMessage,
-      )
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onWebResourceError: (WebResourceError err) {
-            if (err.isForMainFrame == true && mounted) {
-              _webReadyWatchdog?.cancel();
-              setState(() => _webViewFailed = true);
-            }
-          },
-          onHttpError: (HttpResponseError err) {
-            final status = err.response?.statusCode ?? 0;
-            final reqUrl = err.request?.uri.toString() ?? '';
-            if (status >= 400 && reqUrl.contains('mobile-map.html') && mounted) {
-              _webReadyWatchdog?.cancel();
-              setState(() => _webViewFailed = true);
-            }
-          },
-        ),
-      );
-
-    _webController = controller;
-    _loadLocalMapAsset();
-  }
-
-  Future<void> _loadLocalMapAsset() async {
-    final ctrl = _webController;
-    if (ctrl == null) return;
-    _webReadyWatchdog?.cancel();
-    if (mounted) {
-      setState(() => _webReady = false);
-    }
-    _lastSyncedRouteKey = '';
-
-    try {
-      final template = await rootBundle.loadString('assets/mobile_map.html');
-      if (!mounted || _webController != ctrl) return;
-
-      final initPayload = jsonEncode({
-        'apiBaseUrl': ApiConfig.baseUrl,
-        'lat': widget.depotLat,
-        'lng': widget.depotLng,
-        'zoom': 15,
-        'style': widget.mapStyleId,
-      });
-
-      final html = template.replaceFirst(
-        '/*__CAFEFLEET_INIT_SCRIPT__*/',
-        'window.__CAFEFLEET_INIT__ = $initPayload;',
-      );
-
-      // Dùng baseUrl là origin của Backend API để WebGL/Worker hoạt động chuẩn và gọi /api/map-proxy/* không bị lỗi CORS
-      await ctrl.loadHtmlString(html, baseUrl: '${ApiConfig.baseUrl}/');
-
-      // Nếu sau 10 giây WebView vẫn chưa phản hồi ready, tự chuyển dự phòng bản đồ native ngay
-      _webReadyWatchdog = Timer(const Duration(seconds: 10), () {
-        if (mounted && !_webReady && !_webViewFailed) {
-          setState(() => _webViewFailed = true);
-        }
-      });
-    } catch (_) {
-      if (mounted) setState(() => _webViewFailed = true);
-    }
-  }
-
-  void _triggerWebResize() {
-    final ctrl = _webController;
-    if (ctrl == null || !_webReady) return;
-    for (final delayMs in const [60, 280]) {
-      Future<void>.delayed(Duration(milliseconds: delayMs), () {
-        if (!mounted || !_webReady) return;
-        ctrl.runJavaScript(
-          'window.CafeFleetMobileMap && window.CafeFleetMobileMap.resize();',
-        );
-      });
-    }
-  }
-
-  void _reloadWebMap() {
-    if (_supportsMobileWebView) {
-      if (_webViewFailed) {
-        setState(() => _webViewFailed = false);
-        _initWebView();
-      } else {
-        _loadLocalMapAsset();
-      }
-    }
-  }
-
-  void _handleJsBridgeMessage(JavaScriptMessage msg) {
-    try {
-      final decoded = jsonDecode(msg.message);
-      if (decoded is! Map<String, dynamic>) return;
-      final type = decoded['type']?.toString();
-      if (type == 'ready') {
-        _webReadyWatchdog?.cancel();
-        if (mounted) setState(() => _webReady = true);
-        _pushFullStateToWeb();
-        _triggerWebResize();
-        if (_pendingMoveTo != null) {
-          final m = _pendingMoveTo!;
-          _pendingMoveTo = null;
-          _moveTo(m.lat, m.lng, m.zoom);
-        }
-        if (_pendingFitRoute) {
-          _pendingFitRoute = false;
-          _fitRoute();
-        }
-      } else if (type == 'tap') {
-        final lat = (decoded['lat'] as num?)?.toDouble();
-        final lng = (decoded['lng'] as num?)?.toDouble();
-        if (lat != null && lng != null) {
-          widget.onMapTap(LatLng(lat, lng));
-        }
-      } else if (type == 'follow_changed') {
-        widget.onFollowTruckChanged?.call(decoded['value'] == true);
-      } else if (type == 'fatal_error') {
-        if (mounted) setState(() => _webViewFailed = true);
-      }
-    } catch (_) {
-      // ignore malformed bridge message
-    }
-  }
-
-  bool _stopsChanged(List<MapStopPinData> a, List<MapStopPinData> b) {
-    if (a.length != b.length) return true;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i].lat != b[i].lat ||
-          a[i].lng != b[i].lng ||
-          a[i].done != b[i].done ||
-          a[i].label != b[i].label ||
-          a[i].title != b[i].title) {
-        return true;
-      }
-    }
-    return false;
   }
 
   @override
   void didUpdateWidget(covariant OsmLiveMapView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_useWebView) return;
 
-    // Lần đầu tiên người dùng mở Tab Bản đồ -> khởi tạo WebView lúc khung đã có kích thước thật 100%
-    if (widget.isVisible && _webController == null) {
-      _initWebView();
-      return;
+    if (widget.isVisible && !_hasBeenVisible) {
+      _hasBeenVisible = true;
+      _ensureVectorStyleLoaded(_currentStyleItem);
     }
 
-    if (!_webReady) return;
-
-    if (widget.isVisible && !oldWidget.isVisible) {
-      _triggerWebResize();
+    if (_hasBeenVisible && oldWidget.mapStyleId != widget.mapStyleId) {
+      _ensureVectorStyleLoaded(_currentStyleItem);
     }
 
-    final needsFullSync = oldWidget.mapStyleId != widget.mapStyleId ||
-        oldWidget.showTomTomTraffic != widget.showTomTomTraffic ||
-        oldWidget.trafficTileVersion != widget.trafficTileVersion ||
-        oldWidget.pinDestinationMode != widget.pinDestinationMode ||
-        oldWidget.followTruck != widget.followTruck ||
-        oldWidget.depotLat != widget.depotLat ||
-        oldWidget.depotLng != widget.depotLng ||
-        oldWidget.depotLabel != widget.depotLabel ||
-        oldWidget.routeKey != widget.routeKey ||
-        _stopsChanged(oldWidget.stops, widget.stops);
-
-    if (needsFullSync) {
-      _pushFullStateToWeb();
-    } else {
-      _pushDynamicToWeb();
-    }
-  }
-
-  void _pushFullStateToWeb() {
-    final ctrl = _webController;
-    if (ctrl == null || !_webReady) return;
-
-    final routeChanged = widget.routeKey != _lastSyncedRouteKey;
-    _lastSyncedRouteKey = widget.routeKey;
-
-    Map<String, dynamic>? routePayload;
-    if (routeChanged &&
-        widget.activeRoute != null &&
-        widget.activeRoute!.polyline.length >= 2) {
-      final r = widget.activeRoute!;
-      routePayload = {
-        'points': r.polyline.map((p) => [p.lat, p.lng]).toList(),
-        'segments': r.trafficSegments
-            .map(
-              (s) => {
-                'from': s.fromIndex,
-                'to': s.toIndex,
-                'level': s.trafficLevel,
-              },
-            )
-            .toList(),
-      };
-    }
-
-    final payload = <String, dynamic>{
-      'mapStyle': widget.mapStyleId,
-      'showTraffic': widget.showTomTomTraffic,
-      'trafficVersion': widget.trafficTileVersion,
-      'pinMode': widget.pinDestinationMode,
-      'followTruck': widget.followTruck,
-      'depotLat': widget.depotLat,
-      'depotLng': widget.depotLng,
-      'depotLabel': widget.depotLabel,
-      'routeKey': widget.routeKey,
-      'route': ?routePayload,
-      'stops': widget.stops.map((s) => s.toJson()).toList(),
-      'truck': widget.truckPos != null
-          ? {'lat': widget.truckPos!.latitude, 'lng': widget.truckPos!.longitude}
-          : null,
-      'cars': widget.ambientCars.map((c) => c.toJson()).toList(),
-    };
-
-    ctrl.runJavaScript(
-      'window.CafeFleetMobileMap && window.CafeFleetMobileMap.syncState(${jsonEncode(payload)});',
-    );
-  }
-
-  void _pushDynamicToWeb() {
-    final ctrl = _webController;
-    if (ctrl == null || !_webReady) return;
-
-    final payload = <String, dynamic>{
-      'followTruck': widget.followTruck,
-      'truck': widget.truckPos != null
-          ? {'lat': widget.truckPos!.latitude, 'lng': widget.truckPos!.longitude}
-          : null,
-      'cars': widget.ambientCars.map((c) => c.toJson()).toList(),
-    };
-
-    ctrl.runJavaScript(
-      'window.CafeFleetMobileMap && window.CafeFleetMobileMap.updateDynamic(${jsonEncode(payload)});',
-    );
-  }
-
-  void _moveTo(double lat, double lng, double zoom) {
-    if (_useWebView) {
-      if (!_webReady || _webController == null) {
-        _pendingMoveTo = (lat: lat, lng: lng, zoom: zoom);
-        return;
-      }
-      _webController!.runJavaScript(
-        'window.CafeFleetMobileMap && window.CafeFleetMobileMap.moveTo($lat, $lng, $zoom);',
-      );
-    } else {
-      _fallbackMapController.move(LatLng(lat, lng), zoom);
-    }
-  }
-
-  void _fitRoute() {
-    if (_useWebView) {
-      if (!_webReady || _webController == null) {
-        _pendingFitRoute = true;
-        return;
-      }
-      _webController!.runJavaScript(
-        'window.CafeFleetMobileMap && window.CafeFleetMobileMap.fitRoute();',
-      );
-    } else {
-      final pts = widget.activeRoute?.polyline ?? const <RoutePoint>[];
-      if (pts.length < 2) return;
-      final bounds = LatLngBounds.fromPoints(
-        pts.map((p) => LatLng(p.lat, p.lng)).toList(),
-      );
-      _fallbackMapController.fitCamera(
-        CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(48)),
-      );
+    // Nếu đang bật chế độ "Theo xe", tự động bám mượt theo tọa độ xe tải mới
+    if (widget.followTruck &&
+        widget.truckPos != null &&
+        widget.truckPos != oldWidget.truckPos &&
+        _mapReady) {
+      final z = _mapController.camera.zoom < 15.0 ? 16.0 : _mapController.camera.zoom;
+      _mapController.move(widget.truckPos!, z);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (_useWebView) {
-      if (_webController == null) {
-        return const ColoredBox(color: Color(0xFFE5ECEA));
+  void dispose() {
+    widget.controller._detach(this);
+    _safeTileProvider.dispose();
+    for (final style in _loadedVectorStyles.values) {
+      style.dispose();
+    }
+    _loadedVectorStyles.clear();
+    super.dispose();
+  }
+
+  Future<void> _ensureVectorStyleLoaded(
+    MobileMapStyleItem item, {
+    bool force = false,
+  }) async {
+    final uri = item.vectorStyleUrl;
+    if (uri == null) return;
+
+    if (!force &&
+        (_loadedVectorStyles.containsKey(item.id) ||
+            _loadingStyleIds.contains(item.id))) {
+      return;
+    }
+
+    _loadingStyleIds.add(item.id);
+    _failedStyleIds.remove(item.id);
+    if (mounted) setState(() {});
+
+    try {
+      final style = await vt.StyleReader(
+        uri: uri,
+        language: 'vi',
+        cache: true,
+        refreshAfter: const Duration(hours: 24),
+      ).read().timeout(const Duration(seconds: 12));
+
+      if (!mounted) {
+        style.dispose();
+        return;
       }
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          WebViewWidget(
-            controller: _webController!,
-            gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
-              Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+
+      final previous = _loadedVectorStyles[item.id];
+      _loadedVectorStyles[item.id] = style;
+      previous?.dispose();
+    } catch (_) {
+      _failedStyleIds.add(item.id);
+    } finally {
+      _loadingStyleIds.remove(item.id);
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _reloadCurrentVectorStyle() {
+    final item = _currentStyleItem;
+    if (item.isVector) {
+      _ensureVectorStyleLoaded(item, force: true);
+    }
+  }
+
+  void _moveTo(double lat, double lng, double zoom) {
+    if (!_mapReady) {
+      _pendingMoveTo = (lat: lat, lng: lng, zoom: zoom);
+      return;
+    }
+    _mapController.move(LatLng(lat, lng), zoom);
+  }
+
+  void _fitRoute() {
+    final pts = widget.activeRoute?.polyline ?? const <RoutePoint>[];
+    if (pts.length < 2) return;
+    if (!_mapReady) {
+      _pendingFitRoute = true;
+      return;
+    }
+    final bounds = LatLngBounds.fromPoints(
+      pts.map((p) => LatLng(p.lat, p.lng)).toList(),
+    );
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: bounds,
+        padding: const EdgeInsets.fromLTRB(44, 72, 44, 165),
+        maxZoom: 16.5,
+      ),
+    );
+  }
+
+  void _showPinInfo(String title, String? subtitle) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            subtitle != null && subtitle.isNotEmpty ? '$title\n$subtitle' : title,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: const Color(0xFF0F172A),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final styleItem = _currentStyleItem;
+    if (!_hasBeenVisible) {
+      return ColoredBox(
+        color: styleItem.isDark
+            ? const Color(0xFF0F172A)
+            : const Color(0xFFE5ECEA),
+      );
+    }
+
+    final loadedVector =
+        styleItem.isVector ? _loadedVectorStyles[styleItem.id] : null;
+    final isLoadingVector =
+        styleItem.isVector && _loadingStyleIds.contains(styleItem.id);
+
+    // Nền dự phòng tức thì (OSM Proxy Backend MVC + fallback Esri từng tile)
+    final fallbackRasterUrl = styleItem.id == 'esri'
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
+        : '${ApiConfig.baseUrl}/api/map-proxy/osm/standard/{z}/{x}/{y}.png';
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FlutterMap(
+          mapController: _mapController,
+          options: MapOptions(
+            initialCenter: LatLng(widget.depotLat, widget.depotLng),
+            initialZoom: 15,
+            minZoom: 5,
+            maxZoom: 20,
+            backgroundColor: styleItem.isDark
+                ? const Color(0xFF0F172A)
+                : const Color(0xFFE5ECEA),
+            onMapReady: () {
+              _mapReady = true;
+              if (_pendingMoveTo != null) {
+                final m = _pendingMoveTo!;
+                _pendingMoveTo = null;
+                _mapController.move(LatLng(m.lat, m.lng), m.zoom);
+              }
+              if (_pendingFitRoute) {
+                _pendingFitRoute = false;
+                _fitRoute();
+              }
+            },
+            onPositionChanged: (_, hasGesture) {
+              if (hasGesture && widget.followTruck) {
+                widget.onFollowTruckChanged?.call(false);
+              }
+            },
+            onTap: (_, latLng) {
+              if (widget.pinDestinationMode) {
+                widget.onMapTap(latLng);
+              }
             },
           ),
-          if (!_webReady)
-            Center(
+          children: [
+            // 1. LỚP NỀN BẢN ĐỒ: Ưu tiên Vector OpenFreeMap native GPU y chang Web; tự dự phòng Raster Proxy OSM/Esri
+            if (loadedVector != null)
+              vt.VectorTileLayer(
+                key: ValueKey<String>('vt_${styleItem.id}'),
+                theme: loadedVector.theme,
+                tileProviders: loadedVector.providers,
+                rasterSources: loadedVector.rasterSources,
+                sprites: loadedVector.sprites,
+                glyphs: loadedVector.glyphs,
+                concurrency: kIsWeb ? 1 : 3,
+                tileFadeDuration: const Duration(milliseconds: 120),
+                labelFadeDuration: const Duration(milliseconds: 120),
+                diskCacheMaximumSizeInBytes: 40 * 1024 * 1024,
+              )
+            else
+              TileLayer(
+                key: ValueKey<String>('raster_${styleItem.id}'),
+                urlTemplate: fallbackRasterUrl,
+                fallbackUrl:
+                    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                tileProvider: _safeTileProvider,
+                keepBuffer: 2,
+                panBuffer: 1,
+                userAgentPackageName: 'vn.cafefleet.mobile',
+              ),
+
+            // 2. LỚP PHỦ LƯU LƯỢNG GIAO THÔNG THỰC TẾ TOMTOM API (512px HiDPI từ Backend MVC)
+            if (widget.showTomTomTraffic)
+              Opacity(
+                opacity: 0.84,
+                child: TileLayer(
+                  key: ValueKey<int>(widget.trafficTileVersion),
+                  urlTemplate:
+                      '${ApiConfig.baseUrl}/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=${widget.trafficTileVersion}',
+                  tileDimension: 512,
+                  zoomOffset: -1.0,
+                  maxZoom: 20.0,
+                  tileProvider: _safeTileProvider,
+                  keepBuffer: 1,
+                  panBuffer: 1,
+                  userAgentPackageName: 'vn.cafefleet.mobile',
+                ),
+              ),
+
+            // 3. TUYẾN ĐƯỜNG RIÊNG CỦA TÀI XẾ (Xanh / Cam / Đỏ theo lưu lượng TomTom)
+            PolylineLayer(polylines: _buildPolylines(isDark: styleItem.isDark)),
+
+            // 4. MARKER KHO, ĐIỂM GIAO, XE CON LƯU THÔNG & XE TẢI CỦA TÀI XẾ
+            MarkerLayer(markers: _buildMarkers()),
+          ],
+        ),
+
+        // Gợi ý nhẹ ở góc dưới trái khi đang nạp lần đầu Vector OpenFreeMap (trong lúc vẫn thấy nền OSM/Esri rõ nét!)
+        if (isLoadingVector && loadedVector == null)
+          Positioned(
+            top: 10,
+            left: 10,
+            child: IgnorePointer(
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xE60F172A),
+                  color: const Color(0xCC0F172A),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SizedBox(
-                      width: 15,
-                      height: 15,
+                      width: 12,
+                      height: 12,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
                         color: Color(0xFF2DD4BF),
                       ),
                     ),
-                    SizedBox(width: 8),
+                    SizedBox(width: 6),
                     Text(
-                      'Đang tải bản đồ OSM Hiện đại...',
+                      'Đang nạp Vector OSM...',
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 12.5,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -538,58 +478,12 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
                 ),
               ),
             ),
-        ],
-      );
-    }
-
-    return _buildFallbackFlutterMap();
-  }
-
-  /// Bản đồ dự phòng dùng trực tiếp Proxy OSM / Esri của Backend MVC (không bao giờ bị OSM chặn 403).
-  Widget _buildFallbackFlutterMap() {
-    final baseTileUrl = widget.mapStyleId == 'esri'
-        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
-        : '${ApiConfig.baseUrl}/api/map-proxy/osm/standard/{z}/{x}/{y}.png';
-
-    return FlutterMap(
-      mapController: _fallbackMapController,
-      options: MapOptions(
-        initialCenter: LatLng(widget.depotLat, widget.depotLng),
-        initialZoom: 15,
-        minZoom: 5,
-        maxZoom: 19,
-        onTap: (_, latLng) {
-          if (widget.pinDestinationMode) {
-            widget.onMapTap(latLng);
-          }
-        },
-      ),
-      children: [
-        TileLayer(
-          urlTemplate: baseTileUrl,
-          fallbackUrl:
-              'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-          userAgentPackageName: 'vn.cafefleet.mobile',
-        ),
-        if (widget.showTomTomTraffic)
-          Opacity(
-            opacity: 0.85,
-            child: TileLayer(
-              urlTemplate:
-                  '${ApiConfig.baseUrl}/api/map-proxy/tomtom/traffic/{z}/{x}/{y}.png?v=${widget.trafficTileVersion}',
-              tileSize: 512,
-              zoomOffset: -1.0,
-              maxZoom: 20.0,
-              userAgentPackageName: 'vn.cafefleet.mobile',
-            ),
           ),
-        PolylineLayer(polylines: _buildFallbackPolylines()),
-        MarkerLayer(markers: _buildFallbackMarkers()),
       ],
     );
   }
 
-  List<Polyline> _buildFallbackPolylines() {
+  List<Polyline> _buildPolylines({required bool isDark}) {
     final route = widget.activeRoute;
     if (route == null || route.polyline.length < 2) return const [];
 
@@ -598,7 +492,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
       Polyline(
         points: pts.map((p) => LatLng(p.lat, p.lng)).toList(),
         strokeWidth: 9.5,
-        color: Colors.white.withValues(alpha: 0.92),
+        color: isDark
+            ? const Color(0xE60F172A)
+            : Colors.white.withValues(alpha: 0.94),
       ),
     ];
 
@@ -638,61 +534,80 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
     return polylines;
   }
 
-  List<Marker> _buildFallbackMarkers() {
+  List<Marker> _buildMarkers() {
     final markers = <Marker>[
+      // 1. Marker Kho có mũi nhọn trỏ đúng vị trí giống hệt Web
       Marker(
         point: LatLng(widget.depotLat, widget.depotLng),
-        width: 92,
+        width: 96,
         height: 44,
         alignment: Alignment.topCenter,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: Colors.white, width: 2),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x44000000), blurRadius: 8),
-                ],
-              ),
-              child: const Text(
-                '🏭 Kho',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
+        child: GestureDetector(
+          onTap: () => _showPinInfo('🏭 Kho xuất phát', widget.depotLabel),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF0B2434), Color(0xFF0F766E)],
+                  ),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: Colors.white, width: 2),
+                  boxShadow: const [
+                    BoxShadow(color: Color(0x44000000), blurRadius: 8),
+                  ],
+                ),
+                child: const Text(
+                  '🏭 Kho',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
-            ),
-            const Icon(Icons.arrow_drop_down, size: 16, color: Color(0xFF0F172A)),
-          ],
+              const Icon(
+                Icons.arrow_drop_down,
+                size: 16,
+                color: Color(0xFF0B2434),
+              ),
+            ],
+          ),
         ),
       ),
     ];
 
+    // 2. Các điểm giao quán cà phê
     for (final st in widget.stops) {
       markers.add(
         Marker(
           point: LatLng(st.lat, st.lng),
-          width: 32,
-          height: 32,
-          child: Container(
-            decoration: BoxDecoration(
-              color: st.done ? const Color(0xFF10B981) : const Color(0xFFB45309),
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white, width: 2.5),
-              boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 6)],
+          width: 34,
+          height: 34,
+          child: GestureDetector(
+            onTap: () => _showPinInfo(
+              st.title ?? 'Điểm giao #${st.label}',
+              st.address,
             ),
-            alignment: Alignment.center,
-            child: Text(
-              st.label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
+            child: Container(
+              decoration: BoxDecoration(
+                color: st.done ? const Color(0xFF10B981) : const Color(0xFFB45309),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2.5),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x44000000), blurRadius: 6),
+                ],
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                st.label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ),
@@ -700,6 +615,7 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
       );
     }
 
+    // 3. Xe con lưu thông / ùn tắc (chỉ hiện ở chế độ Chạy tuyến)
     for (final car in widget.ambientCars) {
       markers.add(
         Marker(
@@ -726,6 +642,7 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> {
       );
     }
 
+    // 4. Vị trí xe tải của chính tài xế
     if (widget.truckPos != null) {
       markers.add(
         Marker(

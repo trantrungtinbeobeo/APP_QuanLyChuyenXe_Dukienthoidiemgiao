@@ -34,7 +34,40 @@ void main() {
     ),
   ];
 
-  group('OcrOrderValidator - Chấp nhận nhãn đơn hàng thật', () {
+  group('OcrOrderValidator - Tổng hợp Hóa đơn & Lọc dòng rác', () {
+    test('Hóa đơn đầy đủ có nhiều dòng rác -> lọc bỏ rác & điền chuẩn bộ khung hóa đơn', () {
+      const invoiceText = '''
+Công ty TNHH Cà Phê Phin Việt - Chi nhánh Quận 9
+Địa chỉ: 188 Lê Văn Việt, P. Hiệp Phú, Quận 9, TP.HCM
+SĐT: 0903100009
+Tài xế: Nguyễn Văn Hùng (51C-456.78)
+20kg hạt Arabica rang mộc
+10kg hạt Robusta Honey, 10 thùng sữa tươi
+WIFI: CafeFree2027
+Tổng tiền: 0đ - VAT 8%
+Cảm ơn quý khách hẹn gặp lại!
+Khuyến mãi mua 1 tặng 1 áo thun
+''';
+      final res = OcrOrderValidator.analyze(
+        rawText: invoiceText,
+        drivers: sampleDrivers,
+      );
+      expect(res.isValid, isTrue);
+      expect(res.invoice, isNotNull);
+      expect(res.invoice!.branchCode, 'Q9');
+      expect(res.invoice!.driverId, 1);
+      expect(res.invoice!.driverName, 'Nguyễn Văn Hùng');
+      expect(res.invoice!.companyName, contains('Phin Việt'));
+      expect(res.invoice!.deliveryAddress, contains('188 Lê Văn Việt'));
+      expect(res.invoice!.customerPhone, '0903100009');
+      expect(res.invoice!.totalWeightKg, 30.0);
+      expect(res.invoice!.cargoItems.length, 2);
+      // 4 dòng rác phải bị loại bỏ sạch khỏi hóa đơn!
+      expect(res.ignoredLines.length, 4);
+      expect(res.invoice!.cargoSummary.toLowerCase().contains('wifi'), isFalse);
+      expect(res.invoice!.cargoSummary.toLowerCase().contains('cam on'), isFalse);
+    });
+
     test('Mảnh giấy viết ngắn: Tên tài xế + Quận', () {
       final res = OcrOrderValidator.analyze(
         rawText: 'Anh Hùng giao Q9',
@@ -43,6 +76,28 @@ void main() {
       expect(res.isValid, isTrue);
       expect(res.detectedDriverId, 1);
       expect(res.detectedBranchCode, 'Q9');
+      expect(res.invoice!.deliveryAddress, contains('Quận 9'));
+    });
+
+    test('Đơn cho Hùng giao đến Quận 9 kèm từ đồng âm (năm 2027, Việt Nam, 5 bao cà phê) -> PHẢI khớp đúng Nguyễn Văn Hùng', () {
+      final res = OcrOrderValidator.analyze(
+        rawText: 'Đơn cho Hùng giao đến Quận 9 - 5 bao cà phê Arabica - TP.HCM Việt Nam năm 2027',
+        drivers: sampleDrivers,
+      );
+      expect(res.isValid, isTrue);
+      expect(res.detectedDriverId, 1);
+      expect(res.detectedDriverName, 'Nguyễn Văn Hùng');
+      expect(res.detectedBranchCode, 'Q9');
+    });
+
+    test('OCR Webcam đọc hơi lệch nét chữ viết tay "Đơn cho Hùna giao đến Quận 9" -> vẫn khớp chuẩn Hùng', () {
+      final res = OcrOrderValidator.analyze(
+        rawText: 'Đơn cho Hùna giao đến Quận 9 - 20kg cà phê',
+        drivers: sampleDrivers,
+      );
+      expect(res.isValid, isTrue);
+      expect(res.detectedDriverId, 1);
+      expect(res.detectedDriverName, 'Nguyễn Văn Hùng');
     });
 
     test('Nhãn in đầy đủ nguyên liệu cà phê', () {
@@ -56,15 +111,17 @@ void main() {
       expect(res.detectedWeightKg, 30.0);
     });
 
-    test('Mã QR JSON đơn hàng chuẩn', () {
+    test('Mã QR JSON hóa đơn chuẩn', () {
       final res = OcrOrderValidator.analyze(
-        rawText: '{"driver":"Hung","branch":"Q12","cargo":"25kg Robusta","weightKg":25}',
+        rawText:
+            '{"company":"Cty Cafe Phin Q12","driver":"Hung","branch":"Q12","address":"245 Nguyễn Ảnh Thủ, Q12","cargo":"25kg Robusta","weightKg":25}',
         drivers: sampleDrivers,
       );
       expect(res.isValid, isTrue);
       expect(res.detectedDriverId, 1);
       expect(res.detectedBranchCode, 'Q12');
-      expect(res.detectedWeightKg, 25.0);
+      expect(res.invoice!.companyName, 'Cty Cafe Phin Q12');
+      expect(res.invoice!.totalWeightKg, 25.0);
     });
 
     test('Nhãn ghi biển số xe + quận', () {
@@ -78,7 +135,17 @@ void main() {
     });
   });
 
-  group('OcrOrderValidator - Từ chối nội dung không phải đơn hàng', () {
+  group('OcrOrderValidator - Từ chối phiếu thiếu tài xế hoặc không phải đơn hàng', () {
+    test('Từ chối phiếu chỉ có Quận + hàng nhưng THIẾU TÊN TÀI XẾ', () {
+      final res = OcrOrderValidator.analyze(
+        rawText: 'Giao Quận 12 - 20kg hạt cà phê Arabica, 5 thùng sữa tươi',
+        drivers: sampleDrivers,
+      );
+      expect(res.isValid, isFalse);
+      expect(res.detectedBranchCode, 'Q12');
+      expect(res.reason, contains('TÊN TÀI XẾ'));
+    });
+
     test('Từ chối đường dẫn Web / Facebook / Zalo', () {
       final res = OcrOrderValidator.analyze(
         rawText: 'https://www.google.com/search?q=cafe',

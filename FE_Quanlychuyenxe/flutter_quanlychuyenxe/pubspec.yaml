@@ -31,10 +31,11 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.3.0
+  web: ^1.1.0
   material_ui: ^1.1.0
-  flutter_map: ^7.0.2
+  flutter_map: ^8.2.0
+  flutter_map_vector_tiles: ^2.12.0
   latlong2: ^0.9.1
-  webview_flutter: ^4.10.0
   geolocator: ^13.0.2
   flutter_local_notifications: ^18.0.1
   signalr_netcore: ^1.4.3
@@ -45,6 +46,10 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
+
+dependency_overrides:
+  # Giữ bản path_provider_android trước JNI FFI để không đòi Windows Developer Mode symlink khi chạy trên laptop bạn bè
+  path_provider_android: ">=2.2.0 <2.3.0"
 
 dev_dependencies:
   flutter_test:
@@ -67,9 +72,6 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
-
-  assets:
-    - assets/mobile_map.html
 
   # To add assets to your application, add an assets section, like this:
   # assets:

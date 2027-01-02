@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -71,7 +73,7 @@ class DriverMapTab extends StatefulWidget {
 }
 
 class _DriverMapTabState extends State<DriverMapTab>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   final OsmLiveMapController _mapController = OsmLiveMapController();
 
   String _mapStyleId = 'osm_liberty'; // Mặc định y chang Web: 🎨 OSM Hiện đại
@@ -83,6 +85,7 @@ class _DriverMapTabState extends State<DriverMapTab>
   int _trafficTileVersion = 1;
   bool _showAmbientCars = true;
   bool _pinDestinationMode = false;
+  bool _pinDepotMode = false;
   bool _followTruck = false;
   bool _isBusy = false;
   String? _busyMessage;
@@ -130,6 +133,7 @@ class _DriverMapTabState extends State<DriverMapTab>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _isJamAhead = widget.serverJamAheadActive;
     _currentTruckPos = LatLng(widget.depotLat, widget.depotLng);
     DeliveryNotificationService.instance.initialize();
@@ -192,9 +196,36 @@ class _DriverMapTabState extends State<DriverMapTab>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _trafficAutoRefreshTimer?.cancel();
     _stopAllTrackers();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Khi tài xế thoát ra màn hình chính / khóa máy: ép cập nhật ngay thông báo Live ETA Xanh SM
+    // để lướt thanh thông báo xuống thấy ngay vị trí xe, thanh tiến trình & thời gian dự kiến mới nhất!
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive) &&
+        widget.member?.isInTransit == true) {
+      if (_liveUpdate != null) {
+        final dest = _liveUpdate!.nextStopName ??
+            widget.member?.destinationBranchName ??
+            'Chi nhánh cà phê';
+        DeliveryNotificationService.instance.showOrUpdateLiveProgress(
+          update: _liveUpdate!,
+          destinationLabel: dest,
+          isRealGpsMode: _useRealGpsMode,
+          force: true,
+        );
+      } else if (widget.member != null) {
+        DeliveryNotificationService.instance.showFromMemberSnapshot(
+          member: widget.member!,
+          isRealGpsMode: _useRealGpsMode,
+        );
+      }
+    }
   }
 
   Future<void> _initMapConfigAndSync() async {
@@ -244,6 +275,18 @@ class _DriverMapTabState extends State<DriverMapTab>
       });
 
       widget.onLiveUpdateReceived(live);
+      // Hiện ngay thông báo Live Route Xanh SM trên thanh trạng thái Android!
+      final dest = live.nextStopName ??
+          widget.member?.destinationBranchName ??
+          'Chi nhánh cà phê';
+      unawaited(
+        DeliveryNotificationService.instance.showOrUpdateLiveProgress(
+          update: live,
+          destinationLabel: dest,
+          isRealGpsMode: _useRealGpsMode,
+          force: true,
+        ),
+      );
       await widget.signalR.joinTripGroup(tripId);
 
       if (_useRealGpsMode) {
@@ -262,6 +305,23 @@ class _DriverMapTabState extends State<DriverMapTab>
 
   // ================= ĐỊNH VỊ GPS THẬT / TÌM ĐỊA CHỈ LÀM KHO =================
   Future<bool> _ensureLocationPermission() async {
+    // Trên trình duyệt Web (Edge / Chrome), tránh gọi Geolocator.requestPermission()
+    // vì geolocator_web gọi getCurrentPosition không cấu hình và dễ trả nhầm deniedForever.
+    if (kIsWeb) {
+      try {
+        final perm = await Geolocator.checkPermission();
+        if (perm == LocationPermission.deniedForever) {
+          _showLocationFallbackDialog(
+            'Trình duyệt Edge/Chrome đang chặn quyền Vị trí. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ → Vị trí → Cho phép, hoặc chọn nhanh 1 trong 2 cách bên dưới:',
+          );
+          return false;
+        }
+      } catch (_) {
+        // Bỏ qua nếu trình duyệt chưa hỗ trợ Permissions API -> gọi trực tiếp getCurrentPosition
+      }
+      return true;
+    }
+
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       _showSnack('Vui lòng bật Định vị (GPS) trên điện thoại trước nhé!', isWarn: true);
@@ -280,28 +340,105 @@ class _DriverMapTabState extends State<DriverMapTab>
     return true;
   }
 
-  Future<void> _useMyCurrentGpsAsDepot() async {
-    if (!await _ensureLocationPermission()) return;
-    setState(() {
-      _isBusy = true;
-      _busyMessage = 'Đang lấy tọa độ GPS hiện tại...';
-    });
+  Future<Position> _fetchCurrentPositionReliable() async {
+    if (kIsWeb) {
+      // Laptop Windows (Edge/Chrome) không có chip GPS vệ tinh -> dùng accuracy medium/low (enableHighAccuracy: false)
+      try {
+        return await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.medium,
+            timeLimit: Duration(seconds: 12),
+          ),
+        );
+      } catch (_) {
+        return await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low,
+            timeLimit: Duration(seconds: 10),
+          ),
+        );
+      }
+    }
 
+    // Điện thoại Android/iOS: ưu tiên chip GPS vệ tinh chính xác cao, dự phòng về medium nếu ở trong nhà
     try {
-      final pos = await Geolocator.getCurrentPosition(
+      return await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.bestForNavigation,
           timeLimit: Duration(seconds: 10),
         ),
       );
+    } catch (_) {
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.medium,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showLocationFallbackDialog(String detailMessage) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Không tự động lấy được vị trí máy'),
+        content: Text(
+          '$detailMessage\n\n'
+          'Mẹo trên Windows + Edge:\n'
+          '• Vào Windows Settings → Privacy & security → Location → Bật "Location services" & "Let desktop apps access your location".\n'
+          '• Hoặc chọn nhanh Kho ngay bên dưới:',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Đóng'),
+          ),
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              setState(() {
+                _pinDepotMode = true;
+                _pinDestinationMode = false;
+              });
+              _showSnack('📍 Chạm 1 điểm bất kỳ trên bản đồ để đặt làm Vị trí Kho của bạn!');
+            },
+            icon: const Icon(Icons.touch_app, size: 17),
+            label: const Text('Chạm bản đồ đặt Kho'),
+          ),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _openSearchDepotDialog();
+            },
+            icon: const Icon(Icons.search, size: 17),
+            label: const Text('Tìm địa chỉ'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _useMyCurrentGpsAsDepot() async {
+    if (!await _ensureLocationPermission()) return;
+    setState(() {
+      _isBusy = true;
+      _busyMessage = 'Đang lấy tọa độ vị trí hiện tại...';
+    });
+
+    try {
+      final pos = await _fetchCurrentPositionReliable();
       widget.onDepotChanged(
         pos.latitude,
         pos.longitude,
-        'Vị trí GPS hiện tại (±${pos.accuracy.round()}m)',
+        'Vị trí hiện tại (±${pos.accuracy.round()}m)',
         userInitiated: true,
       );
       if (mounted) {
         setState(() {
+          _pinDepotMode = false;
           if (widget.member?.isInTransit != true) {
             _currentTruckPos = LatLng(pos.latitude, pos.longitude);
           }
@@ -310,7 +447,13 @@ class _DriverMapTabState extends State<DriverMapTab>
         _showSnack('📍 Đã đặt vị trí hiện tại làm Kho (±${pos.accuracy.round()}m)!');
       }
     } catch (e) {
-      _showSnack('Không lấy được GPS hiện tại: $e', isError: true);
+      if (kIsWeb) {
+        await _showLocationFallbackDialog(
+          'Edge/Windows không trả về tọa độ vị trí ($e).',
+        );
+      } else {
+        _showSnack('Không lấy được GPS hiện tại: $e', isError: true);
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -470,7 +613,7 @@ class _DriverMapTabState extends State<DriverMapTab>
           await _loadRunningTripRouteAndState(tripId);
         } else {
           final live = await FleetApiService.getLatestLiveState(tripId);
-          if (mounted) _applyLiveUpdate(live);
+          if (mounted) _applyLiveUpdate(live, forceNotification: true);
         }
 
         if (_useRealGpsMode) {
@@ -500,12 +643,28 @@ class _DriverMapTabState extends State<DriverMapTab>
     }
 
     await _realGpsSub?.cancel();
-    _showSnack('📡 Đang theo dõi GPS thật (3G/4G) — vận tốc xe bạn chạy sẽ cập nhật Live ETA ngay!');
+    _showSnack('📡 Đang theo dõi GPS thật (3G/4G) — vận tốc & Live ETA vẫn tiếp tục chạy cả khi thoát app!');
 
-    const settings = LocationSettings(
-      accuracy: LocationAccuracy.bestForNavigation,
-      distanceFilter: 2,
-    );
+    final LocationSettings settings =
+        (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+            ? AndroidSettings(
+                accuracy: LocationAccuracy.bestForNavigation,
+                distanceFilter: 2,
+                intervalDuration: const Duration(seconds: 2),
+                foregroundNotificationConfig: const ForegroundNotificationConfig(
+                  notificationTitle: 'CaféFleet Live • Đang đo GPS hành trình',
+                  notificationText:
+                      'Giữ kết nối GPS thật ổn định khi thoát ứng dụng',
+                  notificationChannelName: 'Định vị GPS hành trình nền',
+                  enableWakeLock: true,
+                  setOngoing: true,
+                  color: Color(0xFF00A88F),
+                ),
+              )
+            : const LocationSettings(
+                accuracy: LocationAccuracy.bestForNavigation,
+                distanceFilter: 2,
+              );
 
     _realGpsSub = Geolocator.getPositionStream(locationSettings: settings).listen(
       (Position pos) async {
@@ -727,7 +886,11 @@ class _DriverMapTabState extends State<DriverMapTab>
     }
   }
 
-  void _applyLiveUpdate(LiveTrackingUpdate u, {bool notifyParent = true}) {
+  void _applyLiveUpdate(
+    LiveTrackingUpdate u, {
+    bool notifyParent = true,
+    bool forceNotification = false,
+  }) {
     if (!mounted) return;
     if (widget.member?.activeTripId != null && u.tripId != widget.member!.activeTripId) {
       return;
@@ -758,6 +921,7 @@ class _DriverMapTabState extends State<DriverMapTab>
       update: u,
       destinationLabel: dest,
       isRealGpsMode: _useRealGpsMode,
+      force: forceNotification,
     );
   }
 
@@ -1146,7 +1310,7 @@ class _DriverMapTabState extends State<DriverMapTab>
                 mapStyleId: _mapStyleId,
                 showTomTomTraffic: _tomtomTrafficAvailable && _showTomTomTraffic,
                 trafficTileVersion: _trafficTileVersion,
-                pinDestinationMode: _pinDestinationMode,
+                pinDestinationMode: _pinDestinationMode || _pinDepotMode,
                 followTruck: _followTruck,
                 activeRoute: _activeRoute,
                 routeKey: 'r_$_routeRevision',
@@ -1159,6 +1323,25 @@ class _DriverMapTabState extends State<DriverMapTab>
                   }
                 },
                 onMapTap: (latLng) {
+                  if (_pinDepotMode) {
+                    final lat = double.parse(latLng.latitude.toStringAsFixed(6));
+                    final lng = double.parse(latLng.longitude.toStringAsFixed(6));
+                    setState(() {
+                      _pinDepotMode = false;
+                      if (widget.member?.isInTransit != true) {
+                        _currentTruckPos = LatLng(lat, lng);
+                      }
+                    });
+                    widget.onDepotChanged(
+                      lat,
+                      lng,
+                      'Vị trí chọn trên bản đồ ($lat, $lng)',
+                      userInitiated: true,
+                    );
+                    _mapController.moveTo(lat, lng, zoom: 15.5);
+                    _showSnack('📍 Đã đặt Kho tại tọa độ ($lat, $lng)!');
+                    return;
+                  }
                   if (_pinDestinationMode) {
                     setState(() => _pinDestinationMode = false);
                     _loadPreviewRoute(
@@ -1168,50 +1351,6 @@ class _DriverMapTabState extends State<DriverMapTab>
                   }
                 },
               ),
-
-              // Chỉ báo đang tải lộ trình
-              if (_isBusy && _busyMessage != null)
-                Positioned(
-                  top: 12,
-                  left: 16,
-                  right: 16,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xE60F172A),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Color(0xFF2DD4BF),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              _busyMessage!,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
 
               // Nút căn camera góc trên bên trái (Toàn tuyến & Theo xe — đồng bộ Web)
               Positioned(
@@ -1308,12 +1447,54 @@ class _DriverMapTabState extends State<DriverMapTab>
                 ),
               ),
 
-              // Thanh chọn chế độ chạy + chú giải giao thông nổi dưới đáy bản đồ
+              // Chỉ báo đang tải + Thanh chọn chế độ chạy nổi dưới đáy bản đồ (không bao giờ đè lên nút góc trên)
               Positioned(
                 left: 10,
                 right: 10,
                 bottom: 10,
-                child: _buildBottomControlsCard(isRunning),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_isBusy && _busyMessage != null) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xE60F172A),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Color(0xFF2DD4BF),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _busyMessage!,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    _buildBottomControlsCard(isRunning),
+                  ],
+                ),
               ),
             ],
           ),

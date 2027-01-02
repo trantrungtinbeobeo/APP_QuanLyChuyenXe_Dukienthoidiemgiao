@@ -2758,12 +2758,13 @@ out center 140;`;
     el.btnRefreshTrafficMap.addEventListener("click", () => refreshRealtimeTrafficAndMap({ silent: false }));
   }
 
-  // Tự động cập nhật nhẹ lớp kẹt xe thật trên bản đồ mỗi 2 phút (chỉ khi đang mở tab) giống TomTom Map / Google Maps
+  // Chỉ tự động làm mới lớp kẹt xe thật mỗi 3 phút KHI ĐANG CÓ XE CHẠY (nếu treo web mà không giao hàng -> 0 lượt API!)
   setInterval(() => {
-    if (!document.hidden && state.tomtomEnabled && state.tomtomTrafficOverlayOn) {
+    const hasRunningTruck = state.fleet.some((f) => f.state === "IN_TRANSIT");
+    if (!document.hidden && hasRunningTruck && state.tomtomEnabled && state.tomtomTrafficOverlayOn) {
       refreshRealtimeTrafficAndMap({ silent: true });
     }
-  }, 120_000);
+  }, 180_000);
 
   el.btnFitAll.addEventListener("click", () => fitMapToMyRoute());
   el.btnFocusMine.addEventListener("click", () => {
